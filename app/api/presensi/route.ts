@@ -61,19 +61,6 @@ export async function POST(request: Request) {
         );
       }
 
-      if (typeof latitude !== "number" || typeof longitude !== "number") {
-        return NextResponse.json(
-          { error: "Koordinat GPS belum terdeteksi." },
-          { status: 400 }
-        );
-      }
-
-      if (!gpsTimestamp || Date.now() - gpsTimestamp > MAX_GPS_AGE_MS) {
-        return NextResponse.json(
-          { error: "Data lokasi sudah kedaluwarsa. Klik deteksi lokasi ulang." },
-          { status: 400 }
-        );
-      }
     }
 
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -92,14 +79,42 @@ export async function POST(request: Request) {
       auth: { persistSession: false },
     });
 
+    // Mode lokasi ditentukan sesi di database, bukan client.
+    // "tanpa" = hanya kode akses, GPS tidak diwajibkan.
+    let perluGps = true;
+    if (status === "hadir") {
+      const { data: sesi } = await supabase
+        .from("sesi_presensi")
+        .select("mode_lokasi")
+        .eq("id", sesiId)
+        .maybeSingle();
+      perluGps = sesi?.mode_lokasi !== "tanpa";
+    }
+
+    if (status === "hadir" && perluGps) {
+      if (typeof latitude !== "number" || typeof longitude !== "number") {
+        return NextResponse.json(
+          { error: "Koordinat GPS belum terdeteksi." },
+          { status: 400 }
+        );
+      }
+
+      if (!gpsTimestamp || Date.now() - gpsTimestamp > MAX_GPS_AGE_MS) {
+        return NextResponse.json(
+          { error: "Data lokasi sudah kedaluwarsa. Klik deteksi lokasi ulang." },
+          { status: 400 }
+        );
+      }
+    }
+
     const { data, error } = await supabase.rpc("submit_presensi_aman", {
       p_sesi_id: sesiId,
       p_anggota_id: anggotaId,
       p_status: status,
       p_kode_akses: status === "hadir" ? kodeAkses?.trim() : null,
       p_keterangan: status !== "hadir" ? keterangan?.trim() || null : null,
-      p_latitude: status === "hadir" ? latitude : null,
-      p_longitude: status === "hadir" ? longitude : null,
+      p_latitude: status === "hadir" && typeof latitude === "number" ? latitude : null,
+      p_longitude: status === "hadir" && typeof longitude === "number" ? longitude : null,
       p_accuracy:
         status === "hadir" && typeof accuracy === "number"
           ? Math.round(accuracy)

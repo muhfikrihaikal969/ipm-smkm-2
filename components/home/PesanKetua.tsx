@@ -27,7 +27,7 @@ export default function PesanKetua() {
             <Reveal className="relative flex justify-center lg:col-span-5">
               <div className="group relative h-72 w-60 overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 shadow-xs sm:h-88 sm:w-68">
                 <Image
-                  src="/anggota/bph/rendy-rafif-santoso.png"
+                  src="/anggota/bph/rendy-rafif-santoso.webp"
                   alt="Rendy Rafif Santoso"
                   fill
                   sizes="(max-width: 640px) 240px, 272px"

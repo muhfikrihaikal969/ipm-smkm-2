@@ -221,7 +221,7 @@ export default function KebijakanPrivasiClient() {
   }, [content, searchQuery]);
 
   return (
-    <main className="min-h-screen bg-[#F8FAFC] text-slate-900 pt-24 pb-20 px-4 sm:px-6 lg:px-8 font-sans print:bg-white print:pt-4">
+    <main className="min-h-screen bg-surface-muted text-slate-900 pt-24 pb-20 px-4 sm:px-6 lg:px-8 font-sans print:bg-white print:pt-4">
       <div className="mx-auto max-w-4xl space-y-8">
         
         {/* NAVIGASI ATAS & KONTROL BANTUAN */}

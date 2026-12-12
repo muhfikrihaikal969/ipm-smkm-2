@@ -1,24 +1,38 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
+import { Bricolage_Grotesque, Instrument_Sans } from "next/font/google";
 import {
   ArrowLeft,
   CheckCircle2,
   AlertCircle,
   X,
-  UserCheck,
-  KeyRound,
-  MapPin,
   Navigation,
-  FileText,
   Loader2,
   ShieldCheck,
   CalendarCheck2,
   MonitorCheck,
   Lock,
+  RefreshCw,
+  ChevronDown,
+  MapPin,
+  ExternalLink,
+  Hourglass,
+  Info,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+
+const displayFont = Bricolage_Grotesque({
+  subsets: ["latin"],
+  variable: "--font-ipm-display",
+  display: "swap",
+});
+const bodyFont = Instrument_Sans({
+  subsets: ["latin"],
+  variable: "--font-ipm-body",
+  display: "swap",
+});
 
 type Anggota = {
   id: string;
@@ -26,12 +40,24 @@ type Anggota = {
   bidang: string;
 };
 
-type SesiAktif = {
+type ModeLokasi = "sekolah" | "kustom" | "tanpa";
+
+type LokasiSesi = {
+  mode_lokasi: ModeLokasi;
+  lokasi_nama: string | null;
+  lokasi_lat: number | null;
+  lokasi_lng: number | null;
+  radius_m: number;
+};
+
+type SesiAktif = LokasiSesi & {
   id: string;
   nama_kegiatan: string;
   waktu_tutup: string;
   metode: "gps" | "hybrid" | "kiosk";
 };
+
+type Titik = { lat: number; lng: number };
 
 type GpsReading = {
   lat: number;
@@ -40,12 +66,26 @@ type GpsReading = {
   capturedAt: number;
 };
 
-// Coordinates of SMK Muhammadiyah 2 Cileungsi; 100m cap prevents off-campus check-ins.
-const TARGET_LAT = -6.4307877443825925;
-const TARGET_LNG = 106.96295062175803;
-const MAX_RADIUS_METERS = 100;
+type Zone = "idle" | "in" | "out" | "expired";
+
+// Sekolah dipakai sebagai lokasi bawaan. Rapat di luar sekolah memakai titik yang
+// ditandai admin per sesi. Server (submit_presensi_aman) tetap penentu akhir.
+const SCHOOL = { lat: -6.4307877443825925, lng: 106.96295062175803, name: "SMK Muhammadiyah 2 Cileungsi" };
+const SCHOOL_RADIUS_M = 100;
+const LOKASI_COLS = "mode_lokasi, lokasi_nama, lokasi_lat, lokasi_lng, radius_m";
 const MAX_GPS_ACCURACY_METERS = 120;
 const GPS_FRESHNESS_SECONDS = 90;
+
+// Radar geometry (SVG units). Cincin terluar = 1,5 x radius sesi.
+const RADAR_R = 88;
+const RADAR_RANGE_FACTOR = 1.5;
+const FRESH_CIRCUMFERENCE = 2 * Math.PI * 96;
+
+const METODE_LABEL: Record<SesiAktif["metode"], string> = {
+  gps: "GPS",
+  hybrid: "Hybrid",
+  kiosk: "Kiosk",
+};
 
 function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: number) {
   const R = 6371000;
@@ -60,6 +100,31 @@ function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: num
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   return R * c;
 }
+
+function normalizeLokasi(row: Record<string, unknown>): LokasiSesi {
+  const mode: ModeLokasi =
+    row.mode_lokasi === "kustom" || row.mode_lokasi === "tanpa" ? row.mode_lokasi : "sekolah";
+  const radius = Number(row.radius_m);
+  return {
+    mode_lokasi: mode,
+    lokasi_nama:
+      typeof row.lokasi_nama === "string" && row.lokasi_nama.trim() ? row.lokasi_nama.trim() : null,
+    lokasi_lat: typeof row.lokasi_lat === "number" ? row.lokasi_lat : null,
+    lokasi_lng: typeof row.lokasi_lng === "number" ? row.lokasi_lng : null,
+    radius_m: Number.isFinite(radius) && radius >= 20 ? radius : SCHOOL_RADIUS_M,
+  };
+}
+
+function resolveTarget(s: LokasiSesi): Titik | null {
+  if (s.mode_lokasi === "tanpa") return null;
+  if (s.mode_lokasi === "sekolah") return { lat: SCHOOL.lat, lng: SCHOOL.lng };
+  return s.lokasi_lat !== null && s.lokasi_lng !== null
+    ? { lat: s.lokasi_lat, lng: s.lokasi_lng }
+    : null;
+}
+
+const mapsUrl = (t: Titik) =>
+  `https://www.google.com/maps/search/?api=1&query=${t.lat},${t.lng}`;
 
 function getOrCreateDeviceHash(): string {
   const storageKey = "ipm_smkm2_device_id";
@@ -77,6 +142,350 @@ function getOrCreateDeviceHash(): string {
   return `${baseId}_${traits}`.slice(0, 64);
 }
 
+function formatRemaining(ms: number) {
+  const total = Math.floor(ms / 1000);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h} jam ${m} menit`;
+  if (m > 0) return `${m} menit ${s} detik`;
+  return `${s} detik`;
+}
+
+function useNow(enabled: boolean) {
+  const [now, setNow] = useState<number | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [enabled]);
+  return now;
+}
+
+/* ------------------------------------------------------------------ */
+/* Styles: design tokens + keyframes, scoped under .ipm-root           */
+/* ------------------------------------------------------------------ */
+const styles = `
+.ipm-root{
+  --paper:#EEF1EA;--ink:#0D2A20;--ink-2:#3A5046;--muted:#58695F;
+  --line:#D6DED5;--field:#F3F6F1;
+  --pine:#0E6B47;--pine-deep:#0A5237;--pine-soft:#DDEFE4;--live:#7FE3B0;
+  --red:#B83A2B;--red-soft:#FBE6E2;--amber:#85560A;--amber-soft:#FBEFD6;--blue:#2A5A9A;
+  --ease:cubic-bezier(.22,.9,.3,1);
+  background:var(--paper);color:var(--ink);
+  font-family:var(--font-ipm-body),system-ui,sans-serif;
+}
+.ipm-display{font-family:var(--font-ipm-display),var(--font-ipm-body),system-ui,sans-serif}
+.ipm-num{font-variant-numeric:tabular-nums}
+.ipm-muted{color:var(--muted)}
+.ipm-focus:focus-visible{outline:2px solid var(--pine);outline-offset:3px}
+
+/* ticket */
+.ipm-ticket{filter:drop-shadow(0 18px 28px rgba(13,42,32,.14))}
+.ipm-stub{background:var(--ink);color:#fff}
+.ipm-notch{position:absolute;top:-12px;width:24px;height:24px;border-radius:50%;background:var(--paper)}
+.ipm-body{background:#fff}
+.ipm-live{position:relative;display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--live)}
+.ipm-live::after{content:"";position:absolute;inset:0;border-radius:50%;background:var(--live);animation:ipm-ping 1.8s ease-out infinite}
+
+/* fields */
+.ipm-label{display:block;margin-bottom:.5rem;font-size:.875rem;font-weight:700;color:var(--ink)}
+.ipm-field{width:100%;min-height:3rem;border-radius:14px;border:1.5px solid var(--line);background:var(--field);padding:.65rem .95rem;font-size:.9375rem;font-weight:500;color:var(--ink);transition:border-color .2s,box-shadow .2s,background-color .2s}
+.ipm-field::placeholder{color:var(--muted)}
+.ipm-field:focus-visible{outline:none;border-color:var(--pine);background:#fff;box-shadow:0 0 0 4px rgba(14,107,71,.16)}
+select.ipm-field{appearance:none;-webkit-appearance:none;padding-right:2.75rem;cursor:pointer}
+
+/* buttons */
+.ipm-btn{min-height:3rem;width:100%;border-radius:14px;padding:.65rem 1rem;font-size:.9375rem;font-weight:700;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;cursor:pointer;transition:background-color .2s,color .2s,transform .12s,box-shadow .2s}
+.ipm-btn:active:not(:disabled){transform:scale(.98)}
+.ipm-btn:disabled{opacity:.6;cursor:not-allowed}
+.ipm-btn-primary{background:var(--pine);color:#fff}
+.ipm-btn-primary:hover:not(:disabled){background:var(--pine-deep)}
+.ipm-btn-ghost{background:#fff;color:var(--ink);border:1.5px solid var(--ink)}
+.ipm-btn-ghost:hover:not(:disabled){background:var(--ink);color:#fff}
+.ipm-btn-text{min-height:2.5rem;display:inline-flex;align-items:center;gap:.375rem;padding:0 .5rem;border-radius:10px;font-size:.875rem;font-weight:700;color:var(--pine);cursor:pointer}
+.ipm-btn-text:hover{background:var(--pine-soft)}
+
+/* status segmented control */
+.ipm-seg{position:relative;display:grid;grid-template-columns:repeat(3,1fr);padding:4px;border-radius:16px;background:var(--field);border:1.5px solid var(--line)}
+.ipm-seg-thumb{position:absolute;top:4px;bottom:4px;left:4px;width:calc((100% - 8px) / 3);border-radius:12px;transition:transform .38s var(--ease),background-color .3s}
+.ipm-seg-thumb[data-status="hadir"]{background:var(--pine)}
+.ipm-seg-thumb[data-status="izin"]{background:var(--amber)}
+.ipm-seg-thumb[data-status="sakit"]{background:var(--blue)}
+.ipm-seg button{position:relative;z-index:1;min-height:2.75rem;border-radius:12px;font-size:.9375rem;font-weight:700;color:var(--ink-2);cursor:pointer;transition:color .25s}
+.ipm-seg button[aria-pressed="true"]{color:#fff}
+
+/* six-digit code */
+.ipm-slot{height:3.5rem;border-radius:14px;border:1.5px solid var(--line);background:var(--field);display:grid;place-items:center;font-size:1.5rem;font-weight:800;transition:border-color .2s,box-shadow .2s,background-color .2s}
+.ipm-slot[data-filled="true"]{background:#fff;border-color:var(--ink)}
+.ipm-slot[data-active="true"]{background:#fff;border-color:var(--pine);box-shadow:0 0 0 4px rgba(14,107,71,.16)}
+.ipm-pop{animation:ipm-pop .24s var(--ease)}
+.ipm-caret{width:2px;height:1.5rem;background:var(--pine);animation:ipm-blink 1s steps(1) infinite}
+
+/* location */
+.ipm-geo{--zone:var(--muted);--zone-soft:rgba(88,105,95,.06)}
+.ipm-geo[data-zone="in"]{--zone:var(--pine);--zone-soft:rgba(14,107,71,.13)}
+.ipm-geo[data-zone="out"]{--zone:var(--red);--zone-soft:rgba(184,58,43,.1)}
+.ipm-geo[data-zone="expired"]{--zone:var(--amber);--zone-soft:rgba(133,86,10,.1)}
+.ipm-geo-panel{border:1.5px solid var(--line);background:var(--field);border-radius:20px;padding:1.25rem 1rem 1rem}
+.ipm-zone-text{color:var(--zone)}
+.ipm-track{fill:none;stroke:var(--line);stroke-width:3}
+.ipm-fresh{fill:none;stroke:var(--zone);stroke-width:3;stroke-linecap:round;transition:stroke-dashoffset 1s linear,stroke .3s}
+.ipm-r-outer{fill:#fff;stroke:var(--line);stroke-width:1;stroke-dasharray:3 4}
+.ipm-r-zone{fill:var(--zone-soft);stroke:var(--zone);stroke-width:1.75;transition:fill .4s,stroke .4s}
+.ipm-r-inner{fill:none;stroke:var(--line);stroke-width:1}
+.ipm-cross{stroke:var(--line);stroke-width:1;fill:none}
+.ipm-dot-g{transition:transform .8s var(--ease)}
+.ipm-dot{fill:var(--zone);stroke:#fff;stroke-width:2.5;transition:fill .3s;animation:ipm-pop .4s var(--ease);transform-box:fill-box;transform-origin:center}
+.ipm-dot[data-expired="true"]{opacity:.55}
+.ipm-pulse{fill:var(--zone);transform-box:fill-box;transform-origin:center;animation:ipm-pulse 1.9s ease-out infinite}
+.ipm-sweep{transform-origin:100px 100px;animation:ipm-spin 1.8s linear infinite}
+.ipm-legend{display:flex;justify-content:center;gap:1.25rem;font-size:.8125rem;color:var(--muted)}
+.ipm-legend i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:.375rem;vertical-align:baseline}
+
+/* panels */
+.ipm-note{display:flex;gap:.625rem;align-items:flex-start;border-radius:14px;background:var(--field);border:1.5px solid var(--line);padding:.75rem .9rem;font-size:.875rem;line-height:1.5;color:var(--ink-2)}
+.ipm-tile{display:grid;place-items:center;width:3rem;height:3rem;border-radius:14px;background:var(--pine-soft);color:var(--pine)}
+
+/* success stamp */
+.ipm-burst{background:var(--pine-soft);animation:ipm-burst 1s ease-out .6s both}
+.ipm-stamp-ring{stroke:var(--pine);stroke-dasharray:240;stroke-dashoffset:240;animation:ipm-draw .7s var(--ease) .1s forwards}
+.ipm-stamp-check{stroke:var(--pine);stroke-dasharray:52;stroke-dashoffset:52;animation:ipm-draw .45s var(--ease) .65s forwards}
+
+/* skeleton */
+.ipm-skel{position:relative;overflow:hidden;border-radius:12px;background:rgba(13,42,32,.07)}
+.ipm-skel-dark{background:rgba(255,255,255,.12)}
+.ipm-skel::after{content:"";position:absolute;inset:0;transform:translateX(-100%);background:linear-gradient(90deg,transparent,rgba(255,255,255,.55),transparent);animation:ipm-shimmer 1.4s infinite}
+
+/* toast */
+.ipm-toast{background:var(--ink);color:#fff;box-shadow:0 14px 34px -12px rgba(13,42,32,.5)}
+.ipm-toast-bar{position:absolute;left:0;right:0;bottom:0;height:3px;transform-origin:left;background:rgba(255,255,255,.35);animation:ipm-bar 4.5s linear forwards}
+
+/* entrances */
+.ipm-rise{animation:ipm-rise .65s var(--ease) both}
+.ipm-swap{animation:ipm-swap .28s var(--ease) both}
+
+@keyframes ipm-rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+@keyframes ipm-swap{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@keyframes ipm-pop{from{opacity:0;transform:scale(.55)}to{opacity:1;transform:scale(1)}}
+@keyframes ipm-blink{50%{opacity:0}}
+@keyframes ipm-spin{to{transform:rotate(360deg)}}
+@keyframes ipm-pulse{0%{opacity:.45;transform:scale(1)}100%{opacity:0;transform:scale(3.4)}}
+@keyframes ipm-ping{0%{opacity:.6;transform:scale(1)}100%{opacity:0;transform:scale(3)}}
+@keyframes ipm-draw{to{stroke-dashoffset:0}}
+@keyframes ipm-burst{0%{opacity:0;transform:scale(.7)}30%{opacity:.9}100%{opacity:0;transform:scale(1.7)}}
+@keyframes ipm-shimmer{to{transform:translateX(100%)}}
+@keyframes ipm-bar{from{transform:scaleX(1)}to{transform:scaleX(0)}}
+
+@media (prefers-reduced-motion:reduce){
+  .ipm-root *,.ipm-root *::before,.ipm-root *::after{
+    animation-duration:.01ms !important;animation-iteration-count:1 !important;
+    transition-duration:.01ms !important;
+  }
+}
+`;
+
+/* ------------------------------------------------------------------ */
+/* Small presentational components                                     */
+/* ------------------------------------------------------------------ */
+
+function GpsRadar({
+  point,
+  zone,
+  detecting,
+  ageSeconds,
+  label,
+  radius,
+  scale,
+}: {
+  point: { x: number; y: number } | null;
+  zone: Zone;
+  detecting: boolean;
+  ageSeconds: number;
+  label: string;
+  radius: number;
+  scale: number;
+}) {
+  const progress = Math.min(1, Math.max(0, ageSeconds / GPS_FRESHNESS_SECONDS));
+  const zoneRadius = radius * scale;
+
+  return (
+    <svg
+      viewBox="0 0 200 200"
+      role="img"
+      aria-label={label}
+      className="mx-auto block w-full max-w-57.5"
+    >
+      <defs>
+        <linearGradient
+          id="ipm-sweep-grad"
+          gradientUnits="userSpaceOnUse"
+          x1="32"
+          y1="43"
+          x2="100"
+          y2="12"
+        >
+          <stop offset="0" stopColor="#0E6B47" stopOpacity="0" />
+          <stop offset="1" stopColor="#0E6B47" stopOpacity="0.4" />
+        </linearGradient>
+      </defs>
+
+      <circle cx="100" cy="100" r="96" className="ipm-track" />
+      {point && (
+        <circle
+          cx="100"
+          cy="100"
+          r="96"
+          className="ipm-fresh"
+          transform="rotate(-90 100 100)"
+          strokeDasharray={FRESH_CIRCUMFERENCE}
+          strokeDashoffset={FRESH_CIRCUMFERENCE * progress}
+        />
+      )}
+
+      <circle cx="100" cy="100" r={RADAR_R} className="ipm-r-outer" />
+      <circle cx="100" cy="100" r={zoneRadius} className="ipm-r-zone" />
+      <circle cx="100" cy="100" r={zoneRadius / 2} className="ipm-r-inner" />
+      <path d="M100 14V186M14 100H186" className="ipm-cross" />
+      <text
+        x="100"
+        y={100 + zoneRadius + 11}
+        textAnchor="middle"
+        fontSize="9"
+        fontWeight="600"
+        fill="#58695F"
+      >
+        {radius} m
+      </text>
+
+      {detecting && (
+        <g className="ipm-sweep">
+          <path d="M100 100L32.6 43.4A88 88 0 0 1 100 12Z" fill="url(#ipm-sweep-grad)" />
+        </g>
+      )}
+
+      <circle cx="100" cy="100" r="5" fill="#0D2A20" stroke="#fff" strokeWidth="2" />
+
+      {point && (
+        <g className="ipm-dot-g" style={{ transform: `translate(${point.x}px, ${point.y}px)` }}>
+          {zone === "in" && <circle cx="100" cy="100" r="6.5" className="ipm-pulse" />}
+          <circle
+            cx="100"
+            cy="100"
+            r="6.5"
+            className="ipm-dot"
+            data-expired={zone === "expired"}
+          />
+        </g>
+      )}
+    </svg>
+  );
+}
+
+function CodeInput({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+}) {
+  const [focused, setFocused] = useState(false);
+  const active = Math.min(value.length, 5);
+
+  return (
+    <div className="relative">
+      <div className="grid grid-cols-6 gap-2" aria-hidden="true">
+        {Array.from({ length: 6 }).map((_, i) => (
+          <div
+            key={i}
+            className="ipm-slot ipm-display ipm-num"
+            data-filled={i < value.length}
+            data-active={focused && i === active}
+          >
+            {value[i] ? (
+              <span key={`${i}-${value[i]}`} className="ipm-pop">
+                {value[i]}
+              </span>
+            ) : focused && i === active ? (
+              <span className="ipm-caret" />
+            ) : null}
+          </div>
+        ))}
+      </div>
+      <input
+        id="input-kode-akses"
+        type="text"
+        inputMode="numeric"
+        autoComplete="one-time-code"
+        pattern="[0-9]{6}"
+        required
+        value={value}
+        onChange={(e) => onChange(e.target.value.replace(/\D/g, "").slice(0, 6))}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        className="absolute inset-0 h-full w-full cursor-text opacity-0"
+      />
+    </div>
+  );
+}
+
+function Stamp() {
+  return (
+    <div className="relative mx-auto size-24">
+      <span className="ipm-burst absolute inset-0 rounded-full" />
+      <svg viewBox="0 0 96 96" className="relative size-24" aria-hidden="true">
+        <circle
+          cx="48"
+          cy="48"
+          r="38"
+          fill="none"
+          strokeWidth="5"
+          transform="rotate(-90 48 48)"
+          className="ipm-stamp-ring"
+        />
+        <path
+          d="M31 49l12 12 23-25"
+          fill="none"
+          strokeWidth="6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="ipm-stamp-check"
+        />
+      </svg>
+    </div>
+  );
+}
+
+function TicketSkeleton() {
+  return (
+    <div className="ipm-ticket ipm-rise" style={{ animationDelay: "90ms" }} aria-busy="true">
+      <p role="status" className="sr-only">
+        Memeriksa sesi rapat aktif...
+      </p>
+      <div className="ipm-stub space-y-4 rounded-t-[28px] px-6 pb-6 pt-6">
+        <div className="ipm-skel ipm-skel-dark h-4 w-24" />
+        <div className="ipm-skel ipm-skel-dark h-8 w-4/5" />
+        <div className="flex gap-6 pt-2">
+          <div className="ipm-skel ipm-skel-dark h-9 w-16" />
+          <div className="ipm-skel ipm-skel-dark h-9 w-20" />
+          <div className="ipm-skel ipm-skel-dark h-9 w-24" />
+        </div>
+      </div>
+      <div className="ipm-body space-y-5 rounded-b-[28px] px-6 pb-6 pt-7">
+        <div className="ipm-skel h-12 w-full" />
+        <div className="ipm-skel h-12 w-full" />
+        <div className="ipm-skel h-40 w-full" />
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Page                                                                */
+/* ------------------------------------------------------------------ */
+
 export default function PresensiClient() {
   const [anggotaList, setAnggotaList] = useState<Anggota[]>([]);
   const [sesiAktif, setSesiAktif] = useState<SesiAktif | null>(null);
@@ -88,7 +497,6 @@ export default function PresensiClient() {
   const [loadingInit, setLoadingInit] = useState(true);
 
   const [gpsReading, setGpsReading] = useState<GpsReading | null>(null);
-  const [distance, setDistance] = useState<number | null>(null);
   const [gpsAgeSeconds, setGpsAgeSeconds] = useState<number>(0);
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [gettingLocation, setGettingLocation] = useState(false);
@@ -99,14 +507,34 @@ export default function PresensiClient() {
     show: boolean;
     type: "success" | "error";
     message: string;
+    id: number;
   }>({
     show: false,
     type: "success",
     message: "",
+    id: 0,
   });
 
+  const submitRef = useRef<HTMLButtonElement>(null);
+
   const showToast = useCallback((type: "success" | "error", message: string) => {
-    setToast({ show: true, type, message });
+    setToast({ show: true, type, message, id: Date.now() });
+
+    if (type === "error") {
+      const el = submitRef.current;
+      if (el && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        el.animate(
+          [
+            { transform: "translateX(0)" },
+            { transform: "translateX(-6px)" },
+            { transform: "translateX(5px)" },
+            { transform: "translateX(-3px)" },
+            { transform: "translateX(0)" },
+          ],
+          { duration: 380, easing: "ease-out" }
+        );
+      }
+    }
   }, []);
 
   useEffect(() => {
@@ -115,7 +543,7 @@ export default function PresensiClient() {
       setToast((prev) => ({ ...prev, show: false }));
     }, 4500);
     return () => clearTimeout(timer);
-  }, [toast.show]);
+  }, [toast.show, toast.id]);
 
   useEffect(() => {
     let isMounted = true;
@@ -123,29 +551,37 @@ export default function PresensiClient() {
     async function loadData() {
       const supabase = createClient();
 
-      const [{ data: dataAnggota }, { data: dataSesi }] = await Promise.all([
-        supabase
-          .from("anggota")
-          .select("id, nama, bidang")
-          .order("nama", { ascending: true }),
+      const sesiQuery = (cols: string) =>
         supabase
           .from("sesi_presensi")
-          .select("id, nama_kegiatan, waktu_tutup, metode")
+          .select(cols)
           .eq("is_active", true)
           .order("created_at", { ascending: false })
           .limit(1)
-          .maybeSingle(),
+          .maybeSingle();
+
+      const [{ data: dataAnggota }, sesiRes] = await Promise.all([
+        supabase.from("anggota").select("id, nama, bidang").order("nama", { ascending: true }),
+        sesiQuery(`id, nama_kegiatan, waktu_tutup, metode, ${LOKASI_COLS}`),
       ]);
+
+      // Kalau kolom lokasi belum bisa dibaca, jatuh ke query lama (dianggap sesi sekolah).
+      let dataSesi = sesiRes.data as Record<string, unknown> | null;
+      if (sesiRes.error) {
+        const fallback = await sesiQuery("id, nama_kegiatan, waktu_tutup, metode");
+        dataSesi = fallback.data as Record<string, unknown> | null;
+      }
 
       if (!isMounted) return;
 
       if (dataAnggota) setAnggotaList(dataAnggota);
       if (dataSesi) {
         const sesiTyped: SesiAktif = {
-          id: dataSesi.id,
-          nama_kegiatan: dataSesi.nama_kegiatan,
-          waktu_tutup: dataSesi.waktu_tutup,
+          id: String(dataSesi.id),
+          nama_kegiatan: String(dataSesi.nama_kegiatan),
+          waktu_tutup: String(dataSesi.waktu_tutup),
           metode: (dataSesi.metode as SesiAktif["metode"]) || "gps",
+          ...normalizeLokasi(dataSesi),
         };
         setSesiAktif(sesiTyped);
 
@@ -172,6 +608,56 @@ export default function PresensiClient() {
     return () => clearInterval(interval);
   }, [gpsReading]);
 
+  const now = useNow(sesiAktif !== null);
+
+  // Lokasi sesi: bawaan sekolah, titik kustom dari admin, atau tanpa cek lokasi.
+  const mode: ModeLokasi = sesiAktif?.mode_lokasi ?? "sekolah";
+  const radius = sesiAktif?.radius_m ?? SCHOOL_RADIUS_M;
+  const target = useMemo(() => (sesiAktif ? resolveTarget(sesiAktif) : null), [sesiAktif]);
+  const targetLat = target?.lat ?? null;
+  const targetLng = target?.lng ?? null;
+  const needsGps = mode !== "tanpa";
+  const waitingMark = mode === "kustom" && target === null;
+  const lokasiLabel =
+    mode === "sekolah"
+      ? SCHOOL.name
+      : mode === "kustom"
+      ? sesiAktif?.lokasi_nama ?? "Lokasi rapat"
+      : "Tanpa cek lokasi";
+
+  // Admin bisa menandai titik belakangan, jadi sesi diperiksa berkala sampai titiknya ada.
+  const sesiId = sesiAktif?.id ?? null;
+  useEffect(() => {
+    if (!sesiId || !waitingMark) return;
+    const supabase = createClient();
+    const poll = async () => {
+      const { data } = await supabase
+        .from("sesi_presensi")
+        .select(LOKASI_COLS)
+        .eq("id", sesiId)
+        .maybeSingle();
+      if (data) {
+        const next = normalizeLokasi(data as Record<string, unknown>);
+        setSesiAktif((prev) => (prev && prev.id === sesiId ? { ...prev, ...next } : prev));
+      }
+    };
+    const timer = setInterval(poll, 10000);
+    const onVisible = () => {
+      if (!document.hidden) poll();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [sesiId, waitingMark]);
+
+  // Jarak dihitung ulang otomatis kalau titik rapat berubah (admin menandai ulang).
+  const distance = useMemo(() => {
+    if (!gpsReading || targetLat === null || targetLng === null) return null;
+    return Math.round(getDistanceInMeters(gpsReading.lat, gpsReading.lng, targetLat, targetLng));
+  }, [gpsReading, targetLat, targetLng]);
+
   const requestLocation = () => {
     if (!navigator.geolocation) {
       setGpsError("Browser ini tidak mendukung fitur lokasi GPS.");
@@ -183,29 +669,24 @@ export default function PresensiClient() {
 
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        const lat = pos.coords.latitude;
-        const lng = pos.coords.longitude;
         const accuracy = Math.round(pos.coords.accuracy);
 
         if (accuracy > MAX_GPS_ACCURACY_METERS) {
           setGettingLocation(false);
           setGpsReading(null);
-          setDistance(null);
           setGpsError(
             `Sinyal GPS kurang akurat (±${accuracy}m). Nyalakan lokasi presisi tinggi dan coba lagi.`
           );
           return;
         }
 
-        const dist = Math.round(getDistanceInMeters(lat, lng, TARGET_LAT, TARGET_LNG));
         setGpsReading({
-          lat,
-          lng,
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
           accuracy,
           capturedAt: Date.now(),
         });
         setGpsAgeSeconds(0);
-        setDistance(dist);
         setGettingLocation(false);
       },
       (err) => {
@@ -222,10 +703,49 @@ export default function PresensiClient() {
 
   const isGpsExpired = gpsReading !== null && gpsAgeSeconds > GPS_FRESHNESS_SECONDS;
   const isWithinRadius =
-    gpsReading !== null &&
-    !isGpsExpired &&
-    distance !== null &&
-    distance <= MAX_RADIUS_METERS;
+    gpsReading !== null && !isGpsExpired && distance !== null && distance <= radius;
+
+  const zone: Zone = !gpsReading
+    ? "idle"
+    : isGpsExpired
+    ? "expired"
+    : isWithinRadius
+    ? "in"
+    : "out";
+
+  // Position of the user's dot on the radar, relative to the meeting point.
+  const radarScale = RADAR_R / (radius * RADAR_RANGE_FACTOR);
+  const radarPoint = useMemo(() => {
+    if (!gpsReading || targetLat === null || targetLng === null) return null;
+    const latRad = (targetLat * Math.PI) / 180;
+    const dx = (gpsReading.lng - targetLng) * Math.cos(latRad) * 111320;
+    const dy = (gpsReading.lat - targetLat) * 110540;
+    const px = dx * radarScale;
+    const py = -dy * radarScale;
+    const max = RADAR_R - 8;
+    const mag = Math.hypot(px, py);
+    const k = mag > max ? max / mag : 1;
+    return { x: px * k, y: py * k };
+  }, [gpsReading, targetLat, targetLng, radarScale]);
+
+  const radarLabel = gettingLocation
+    ? "Radar sedang mencari sinyal GPS"
+    : gpsReading && distance !== null
+    ? `Posisi kamu ${distance} meter dari titik rapat. Batas area ${radius} meter.`
+    : "Radar lokasi belum dicek";
+
+  // Session closing time (display only; the server stays the authority).
+  const closeAt = sesiAktif ? Date.parse(sesiAktif.waktu_tutup) : NaN;
+  const hasClose = Number.isFinite(closeAt);
+  const closeLabel = hasClose
+    ? `${new Intl.DateTimeFormat("id-ID", {
+        hour: "2-digit",
+        minute: "2-digit",
+        timeZone: "Asia/Jakarta",
+      }).format(closeAt)} WIB`
+    : null;
+  const remainingMs = hasClose && now !== null ? closeAt - now : null;
+  const isClosingSoon = remainingMs !== null && remainingMs > 0 && remainingMs < 5 * 60 * 1000;
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -251,22 +771,29 @@ export default function PresensiClient() {
         return;
       }
 
-      if (!gpsReading) {
-        showToast("error", "Klik tombol Deteksi Lokasi Saya terlebih dahulu.");
-        return;
-      }
+      if (needsGps) {
+        if (!target) {
+          showToast("error", "Lokasi rapat belum ditandai oleh admin. Tunggu sebentar.");
+          return;
+        }
 
-      if (isGpsExpired) {
-        showToast("error", "Koordinat GPS sudah kedaluwarsa. Klik Cek Ulang lokasi.");
-        return;
-      }
+        if (!gpsReading) {
+          showToast("error", "Klik tombol Deteksi Lokasi Saya terlebih dahulu.");
+          return;
+        }
 
-      if (distance !== null && distance > MAX_RADIUS_METERS) {
-        showToast(
-          "error",
-          `Posisi di luar radius rapat (${distance} meter, maksimal ${MAX_RADIUS_METERS}m).`
-        );
-        return;
+        if (isGpsExpired) {
+          showToast("error", "Koordinat GPS sudah kedaluwarsa. Klik Cek Ulang lokasi.");
+          return;
+        }
+
+        if (distance !== null && distance > radius) {
+          showToast(
+            "error",
+            `Posisi di luar radius rapat (${distance} meter, maksimal ${radius}m).`
+          );
+          return;
+        }
       }
     } else if (keterangan.trim().length < 3) {
       showToast("error", "Tuliskan alasan izin atau sakit minimal 3 karakter.");
@@ -311,7 +838,9 @@ export default function PresensiClient() {
       showToast(
         "success",
         status === "hadir"
-          ? "Presensi berhasil tercatat di area rapat."
+          ? needsGps
+            ? "Presensi berhasil tercatat di area rapat."
+            : "Presensi berhasil tercatat."
           : "Pengajuan izin atau sakit berhasil dikirim."
       );
 
@@ -319,313 +848,494 @@ export default function PresensiClient() {
       setSelectedAnggota("");
       setKeterangan("");
       setGpsReading(null);
-      setDistance(null);
     } catch {
       setLoading(false);
       showToast("error", "Koneksi terputus. Periksa jaringan internet kamu.");
     }
   }
 
-  return (
-    <main className="min-h-screen bg-[#F6F7F5] text-slate-900 pt-16 pb-16 px-4 sm:px-6 font-sans">
-      {toast.show && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed top-6 left-1/2 -translate-x-1/2 z-50 w-full max-w-md px-4"
-        >
-          <div
-            className={`flex items-center gap-3 rounded-xl px-4 py-3.5 shadow-md border text-xs sm:text-sm font-semibold ${
-              toast.type === "success"
-                ? "bg-emerald-50 border-emerald-200 text-emerald-950"
-                : "bg-rose-50 border-rose-200 text-rose-950"
-            }`}
-          >
-            {toast.type === "success" ? (
-              <CheckCircle2 size={18} className="text-emerald-700 shrink-0" />
-            ) : (
-              <AlertCircle size={18} className="text-rose-700 shrink-0" />
-            )}
-            <span className="flex-1 leading-snug">{toast.message}</span>
-            <button
-              type="button"
-              onClick={() => setToast((prev) => ({ ...prev, show: false }))}
-              aria-label="Tutup notifikasi"
-              className="min-h-9 min-w-9 inline-flex items-center justify-center rounded-lg hover:bg-black/5 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
-            >
-              <X size={16} />
-            </button>
-          </div>
-        </div>
-      )}
+  const codeBlock = (
+    <div>
+      <label htmlFor="input-kode-akses" className="ipm-label">
+        Kode akses rapat
+      </label>
+      <CodeInput value={kodeAkses} onChange={setKodeAkses} />
+      <p className="ipm-muted mt-2 text-sm">6 digit, dibagikan panitia di lokasi.</p>
+    </div>
+  );
 
-      <div className="mx-auto max-w-md space-y-5">
+  const statusIndex = status === "hadir" ? 0 : status === "izin" ? 1 : 2;
+  const alasanLabel = status === "izin" ? "izin" : "sakit";
+
+  return (
+    <main
+      className={`ipm-root ${displayFont.variable} ${bodyFont.variable} min-h-screen px-4 pb-16 pt-16 sm:px-6`}
+    >
+      <style>{styles}</style>
+
+      {/* Toast */}
+      <div
+        role="status"
+        aria-live="polite"
+        className="pointer-events-none fixed inset-x-0 top-4 z-50 flex justify-center px-4"
+      >
+        <div
+          aria-hidden={!toast.show}
+          className={`ipm-toast relative flex w-full max-w-md items-center gap-3 overflow-hidden rounded-2xl py-3.5 pl-4 pr-2 text-sm font-semibold transition-all duration-300 ${
+            toast.show
+              ? "pointer-events-auto visible translate-y-0 opacity-100"
+              : "invisible -translate-y-4 opacity-0"
+          }`}
+        >
+          {toast.type === "success" ? (
+            <CheckCircle2 size={20} className="shrink-0" style={{ color: "var(--live)" }} />
+          ) : (
+            <AlertCircle size={20} className="shrink-0" style={{ color: "#FFB4A8" }} />
+          )}
+          <span className="flex-1 leading-snug">{toast.message}</span>
+          <button
+            type="button"
+            tabIndex={toast.show ? 0 : -1}
+            onClick={() => setToast((prev) => ({ ...prev, show: false }))}
+            aria-label="Tutup notifikasi"
+            className="ipm-focus inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl transition hover:bg-white/10"
+          >
+            <X size={16} />
+          </button>
+          {toast.show && <span key={toast.id} className="ipm-toast-bar" aria-hidden="true" />}
+        </div>
+      </div>
+
+      <div className="mx-auto w-full max-w-md">
         <Link
           href="/"
-          className="inline-flex items-center gap-2 min-h-11 px-1 text-xs font-bold text-slate-700 hover:text-emerald-800 transition rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+          className="ipm-focus -ml-2 inline-flex min-h-11 items-center gap-2 rounded-xl px-2 text-sm font-semibold transition hover:bg-black/5"
+          style={{ color: "var(--ink-2)" }}
         >
           <ArrowLeft size={16} />
-          <span>Kembali ke Beranda</span>
+          <span>Kembali ke beranda</span>
         </Link>
 
-        <section className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-xs space-y-6">
-          <header className="space-y-1.5 border-b border-slate-100 pb-5">
-            <span className="inline-block rounded-md bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[11px] font-bold text-emerald-800">
-              PR IPM SMK Muda Cileungsi
-            </span>
-            <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-              Presensi Rapat
-            </h1>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Isi kehadiran langsung di lokasi kegiatan dengan verifikasi GPS.
-            </p>
-          </header>
+        <header className="ipm-rise mb-6 mt-5">
+          <p className="text-sm font-semibold" style={{ color: "var(--pine)" }}>
+            PR IPM SMK Muda Cileungsi
+          </p>
+          <h1 className="ipm-display mt-1.5 text-[2.5rem] font-extrabold leading-[1.02] tracking-tight">
+            Presensi rapat
+          </h1>
+          <p className="ipm-muted mt-3 max-w-[36ch] text-[0.9375rem] leading-relaxed">
+            {mode === "tanpa"
+              ? "Isi kehadiran dengan kode akses dari panitia."
+              : "Isi kehadiran langsung di lokasi kegiatan. Posisimu dicek lewat GPS."}
+          </p>
+        </header>
 
-          {loadingInit ? (
-            <div className="py-6 text-center text-xs font-semibold text-slate-600 flex items-center justify-center gap-2">
-              <Loader2 size={16} className="animate-spin motion-reduce:animate-none text-emerald-700" />
-              <span>Memeriksa sesi rapat aktif...</span>
+        {loadingInit ? (
+          <TicketSkeleton />
+        ) : !sesiAktif ? (
+          <section
+            className="ipm-rise rounded-[28px] bg-white p-6 shadow-[0_18px_28px_-18px_rgba(13,42,32,0.25)]"
+            style={{ animationDelay: "90ms" }}
+          >
+            <div className="ipm-tile">
+              <CalendarCheck2 size={22} />
             </div>
-          ) : sesiAktif ? (
-            <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-700 text-white">
-                <CalendarCheck2 size={20} />
-              </div>
-              <div className="space-y-1 min-w-0 flex-1">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-[11px] font-bold text-emerald-800">
-                    Sesi Aktif
-                  </span>
-                  <span className="rounded-md bg-white border border-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-700 uppercase">
-                    Mode {sesiAktif.metode}
-                  </span>
-                </div>
-                <h2 className="text-sm font-bold text-slate-900 leading-snug">
+            <h2 className="ipm-display mt-4 text-xl font-bold">Belum ada sesi rapat</h2>
+            <p className="ipm-muted mt-2 text-[0.9375rem] leading-relaxed">
+              Sekretaris atau admin akan membuka sesi saat rapat dimulai. Muat ulang halaman ini
+              setelah sesi dibuka.
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="ipm-btn ipm-btn-ghost ipm-focus mt-5"
+            >
+              <RefreshCw size={16} />
+              <span>Muat ulang</span>
+            </button>
+          </section>
+        ) : (
+          <article className="ipm-ticket ipm-rise" style={{ animationDelay: "90ms" }}>
+            {/* Ticket stub: session info */}
+            <div className="ipm-stub relative overflow-hidden rounded-t-[28px] border-b-2 border-dashed border-white/20 px-6 pb-6 pt-6">
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 200 200"
+                className="pointer-events-none absolute -right-16 -top-16 size-52"
+                fill="none"
+                stroke="white"
+                strokeOpacity="0.09"
+                strokeWidth="2"
+              >
+                <circle cx="100" cy="100" r="96" />
+                <circle cx="100" cy="100" r="64" />
+                <circle cx="100" cy="100" r="32" />
+              </svg>
+
+              <div className="relative">
+                <p className="flex items-center gap-2.5 text-sm font-semibold" style={{ color: "var(--live)" }}>
+                  <span className="ipm-live" aria-hidden="true" />
+                  Sesi aktif
+                </p>
+                <h2 className="ipm-display mt-3 text-[1.625rem] font-bold leading-tight">
                   {sesiAktif.nama_kegiatan}
                 </h2>
-              </div>
-            </div>
-          ) : (
-            <div className="rounded-xl bg-amber-50 border border-amber-200 p-4 text-xs font-semibold text-amber-900 leading-relaxed">
-              Belum ada sesi rapat yang dibuka oleh sekretaris atau admin.
-            </div>
-          )}
-
-          {sesiAktif && sesiAktif.metode === "kiosk" ? (
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 text-center space-y-2.5">
-              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-lg bg-emerald-100 text-emerald-800">
-                <MonitorCheck size={22} />
-              </div>
-              <h3 className="text-sm font-bold text-slate-900">
-                Presensi Melalui Meja Registrasi
-              </h3>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                Sesi ini menggunakan verifikasi kartu KTA NFC dan kamera di meja panitia. Silakan langsung menuju meja registrasi.
-              </p>
-            </div>
-          ) : lockedMemberName ? (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-5 space-y-2">
-              <div className="flex items-center gap-2 text-emerald-900 font-bold text-sm">
-                <Lock size={16} className="text-emerald-700 shrink-0" />
-                <span>Presensi Tercatat dari Perangkat Ini</span>
-              </div>
-              <p className="text-xs text-emerald-900/90 leading-relaxed">
-                Atas nama <strong>{lockedMemberName}</strong>. Satu perangkat hanya dapat digunakan satu kali per sesi rapat.
-              </p>
-            </div>
-          ) : (
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <div>
-                <label
-                  htmlFor="select-anggota"
-                  className="text-xs font-bold text-slate-800 mb-1.5 flex items-center gap-1.5"
-                >
-                  <UserCheck size={14} className="text-emerald-700" />
-                  <span>Nama Pengurus</span>
-                </label>
-                <select
-                  id="select-anggota"
-                  value={selectedAnggota}
-                  onChange={(e) => setSelectedAnggota(e.target.value)}
-                  required
-                  className="w-full min-h-11 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-900 outline-none transition focus-visible:border-emerald-700 focus-visible:ring-2 focus-visible:ring-emerald-700/20"
-                >
-                  <option value="">Pilih nama kamu...</option>
-                  {anggotaList.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.nama} ({a.bidang})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <fieldset>
-                <legend className="block text-xs font-bold text-slate-800 mb-1.5">
-                  Status Kehadiran
-                </legend>
-                <div className="grid grid-cols-3 gap-2">
-                  {(["hadir", "izin", "sakit"] as const).map((st) => (
-                    <button
-                      key={st}
-                      type="button"
-                      onClick={() => setStatus(st)}
-                      aria-pressed={status === st}
-                      className={`min-h-11 rounded-lg text-xs font-bold capitalize border transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 ${
-                        status === st
-                          ? "bg-emerald-700 text-white border-emerald-700"
-                          : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
-                      }`}
-                    >
-                      {st}
-                    </button>
-                  ))}
-                </div>
-              </fieldset>
-
-              {status === "hadir" ? (
-                <>
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2 text-xs font-bold">
-                      <span className="flex items-center gap-1.5 text-slate-800">
-                        <MapPin size={14} className="text-emerald-700 shrink-0" />
-                        <span>Lokasi GPS (Maks {MAX_RADIUS_METERS}m)</span>
-                      </span>
-                      {gpsReading && (
-                        <button
-                          type="button"
-                          onClick={requestLocation}
-                          disabled={gettingLocation}
-                          className="min-h-9 px-2 text-xs text-emerald-800 hover:underline inline-flex items-center gap-1 cursor-pointer font-bold rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
-                        >
-                          <Navigation size={12} />
-                          <span>{gettingLocation ? "Mendeteksi..." : "Cek Ulang"}</span>
-                        </button>
-                      )}
+                <dl className="mt-5 flex flex-wrap gap-x-7 gap-y-3 text-sm">
+                  <div>
+                    <dt className="text-white/70">Metode</dt>
+                    <dd className="mt-0.5 font-bold">{METODE_LABEL[sesiAktif.metode]}</dd>
+                  </div>
+                  {closeLabel && (
+                    <div>
+                      <dt className="text-white/70">Ditutup</dt>
+                      <dd className="ipm-num mt-0.5 font-bold">{closeLabel}</dd>
                     </div>
+                  )}
+                  {remainingMs !== null && (
+                    <div>
+                      <dt className="text-white/70">Sisa waktu</dt>
+                      <dd
+                        className="ipm-num mt-0.5 font-bold"
+                        style={isClosingSoon ? { color: "#FFD58A" } : undefined}
+                      >
+                        {remainingMs <= 0 ? "Sudah lewat" : formatRemaining(remainingMs)}
+                      </dd>
+                    </div>
+                  )}
+                </dl>
 
-                    {gettingLocation ? (
-                      <div className="flex items-center gap-2 text-xs text-slate-600 font-medium py-2">
-                        <Loader2 size={14} className="animate-spin motion-reduce:animate-none text-emerald-700" />
-                        <span>Mengambil koordinat GPS presisi...</span>
-                      </div>
-                    ) : gpsReading && distance !== null ? (
-                      <div className="space-y-1.5 pt-0.5">
-                        <div className="flex items-center justify-between text-xs font-bold">
-                          <span
-                            className={
-                              isWithinRadius ? "text-emerald-800" : "text-rose-700"
-                            }
-                          >
-                            {isGpsExpired
-                              ? "Koordinat kedaluwarsa, cek ulang"
-                              : distance <= MAX_RADIUS_METERS
-                              ? "Dalam area rapat"
-                              : `Di luar radius (${distance}m)`}
-                          </span>
-                          <span className="font-mono text-slate-700">
-                            {distance}m (±{gpsReading.accuracy}m)
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-600">
-                          {isGpsExpired
-                            ? "Masa berlaku GPS 90 detik telah habis."
-                            : `Berlaku ${Math.max(0, GPS_FRESHNESS_SECONDS - gpsAgeSeconds)} detik lagi.`}
-                        </p>
-                      </div>
-                    ) : gpsError ? (
-                      <div className="space-y-2.5 pt-0.5">
-                        <p className="text-xs text-rose-700 font-medium leading-snug">
-                          {gpsError}
-                        </p>
+                <div className="mt-5 rounded-2xl bg-white/10 p-3.5">
+                  <div className="flex items-start gap-2.5">
+                    <MapPin size={18} className="mt-0.5 shrink-0" style={{ color: "var(--live)" }} />
+                    <div className="min-w-0">
+                      <p className="text-xs text-white/70">Lokasi rapat</p>
+                      <p className="mt-0.5 wrap-break-word font-bold leading-snug">{lokasiLabel}</p>
+                      <p className="mt-0.5 text-sm text-white/70">
+                        {mode === "tanpa"
+                          ? "Hanya perlu kode akses."
+                          : waitingMark
+                          ? "Titik rapat belum ditandai admin."
+                          : `Radius presensi ${radius} m`}
+                      </p>
+                    </div>
+                  </div>
+                  {target && (
+                    <a
+                      href={mapsUrl(target)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="ipm-focus mt-3 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-white/25 text-sm font-bold transition hover:bg-white/10"
+                    >
+                      <span>Buka di Google Maps</span>
+                      <ExternalLink size={14} />
+                    </a>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Perforation notches */}
+            <div className="relative h-0" aria-hidden="true">
+              <span className="ipm-notch" style={{ left: -12 }} />
+              <span className="ipm-notch" style={{ right: -12 }} />
+            </div>
+
+            {/* Ticket body */}
+            <div className="ipm-body rounded-b-[28px] px-6 pb-6 pt-8">
+              {sesiAktif.metode === "kiosk" ? (
+                <div className="ipm-swap text-center">
+                  <div className="ipm-tile mx-auto">
+                    <MonitorCheck size={24} />
+                  </div>
+                  <h3 className="ipm-display mt-4 text-xl font-bold">
+                    Presensi di meja registrasi
+                  </h3>
+                  <p className="ipm-muted mx-auto mt-2 max-w-[34ch] text-[0.9375rem] leading-relaxed">
+                    Sesi ini memakai verifikasi kartu KTA NFC dan kamera di meja panitia. Langsung
+                    menuju meja registrasi.
+                  </p>
+                </div>
+              ) : lockedMemberName ? (
+                <div className="ipm-swap text-center">
+                  <Stamp />
+                  <h3 className="ipm-display mt-5 text-2xl font-bold">Presensi tercatat</h3>
+                  <p className="mt-2 text-[0.9375rem]" style={{ color: "var(--ink-2)" }}>
+                    Atas nama <strong>{lockedMemberName}</strong>.
+                  </p>
+                  <p className="ipm-note mt-5 text-left">
+                    <Lock size={16} className="mt-0.5 shrink-0" style={{ color: "var(--pine)" }} />
+                    <span>Satu perangkat hanya bisa dipakai satu kali per sesi rapat.</span>
+                  </p>
+                </div>
+              ) : (
+                <form onSubmit={handleSubmit} noValidate className="space-y-6">
+                  <div>
+                    <label htmlFor="select-anggota" className="ipm-label">
+                      Nama pengurus
+                    </label>
+                    <div className="relative">
+                      <select
+                        id="select-anggota"
+                        value={selectedAnggota}
+                        onChange={(e) => setSelectedAnggota(e.target.value)}
+                        required
+                        className="ipm-field"
+                      >
+                        <option value="">Pilih nama kamu</option>
+                        {anggotaList.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.nama} ({a.bidang})
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown
+                        size={18}
+                        className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2"
+                        style={{ color: "var(--muted)" }}
+                      />
+                    </div>
+                  </div>
+
+                  <fieldset>
+                    <legend className="ipm-label">Status kehadiran</legend>
+                    <div className="ipm-seg">
+                      <span
+                        className="ipm-seg-thumb"
+                        data-status={status}
+                        style={{ transform: `translateX(${statusIndex * 100}%)` }}
+                        aria-hidden="true"
+                      />
+                      {(["hadir", "izin", "sakit"] as const).map((st) => (
                         <button
+                          key={st}
                           type="button"
-                          onClick={requestLocation}
-                          className="w-full min-h-11 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition inline-flex items-center justify-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+                          onClick={() => setStatus(st)}
+                          aria-pressed={status === st}
+                          className="ipm-focus capitalize"
                         >
-                          <Navigation size={14} />
-                          <span>Coba Deteksi Lagi</span>
+                          {st}
                         </button>
+                      ))}
+                    </div>
+                  </fieldset>
+
+                  {status === "hadir" ? (
+                    !needsGps ? (
+                      <div key="hadir-tanpa" className="ipm-swap space-y-6">
+                        <p className="ipm-note">
+                          <Info size={16} className="mt-0.5 shrink-0" style={{ color: "var(--pine)" }} />
+                          <span>
+                            Sesi ini tidak memeriksa lokasi. Cukup masukkan kode akses dari panitia.
+                          </span>
+                        </p>
+                        {codeBlock}
+                      </div>
+                    ) : waitingMark ? (
+                      <div key="hadir-tunggu" className="ipm-swap space-y-6">
+                        <section className="ipm-geo-panel text-center" aria-live="polite">
+                          <div className="ipm-tile mx-auto">
+                            <Hourglass size={22} />
+                          </div>
+                          <h3 className="ipm-display mt-4 text-lg font-bold">
+                            Menunggu admin menandai lokasi
+                          </h3>
+                          <p className="ipm-muted mx-auto mt-2 max-w-[34ch] text-[0.9375rem] leading-relaxed">
+                            Admin yang sudah tiba di {sesiAktif.lokasi_nama ?? "lokasi rapat"} akan menandai
+                            titiknya. Halaman ini memeriksa sendiri tiap 10 detik, tidak perlu dimuat ulang.
+                          </p>
+                          <p className="mt-4 inline-flex items-center gap-2 text-sm font-bold" style={{ color: "var(--pine)" }}>
+                            <span className="ipm-live" aria-hidden="true" style={{ background: "var(--pine)" }} />
+                            Memeriksa...
+                          </p>
+                        </section>
+                        {codeBlock}
                       </div>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={requestLocation}
-                        className="w-full min-h-11 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition inline-flex items-center justify-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
-                      >
-                        <Navigation size={14} />
-                        <span>Deteksi Lokasi Saya</span>
-                      </button>
-                    )}
-                  </div>
+                    <div key="hadir" className="ipm-swap space-y-6">
+                      <section className="ipm-geo" data-zone={zone} aria-labelledby="geo-title">
+                        <div className="mb-3 flex items-center justify-between gap-3">
+                          <div>
+                            <h3 id="geo-title" className="text-sm font-bold">
+                              Lokasi kamu
+                            </h3>
+                            <p className="ipm-muted text-sm">
+                              Maksimal {radius} m dari titik rapat.
+                            </p>
+                          </div>
+                          {gpsReading && !isGpsExpired && !gettingLocation && (
+                            <button
+                              type="button"
+                              onClick={requestLocation}
+                              className="ipm-btn-text ipm-focus"
+                            >
+                              <RefreshCw size={14} />
+                              <span>Cek ulang</span>
+                            </button>
+                          )}
+                        </div>
 
-                  <div>
-                    <label
-                      htmlFor="input-kode-akses"
-                      className="text-xs font-bold text-slate-800 mb-1.5 flex items-center gap-1.5"
-                    >
-                      <KeyRound size={14} className="text-emerald-700" />
-                      <span>Kode Akses Rapat (6 Digit)</span>
-                    </label>
-                    <input
-                      id="input-kode-akses"
-                      type="text"
-                      inputMode="numeric"
-                      pattern="[0-9]{6}"
-                      maxLength={6}
-                      required
-                      placeholder="Masukkan 6 digit kode"
-                      value={kodeAkses}
-                      onChange={(e) => setKodeAkses(e.target.value.replace(/\D/g, ""))}
-                      className="w-full min-h-12 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-center text-base font-extrabold tracking-widest text-slate-900 placeholder:tracking-normal placeholder:font-medium placeholder:text-slate-500 outline-none transition focus-visible:border-emerald-700 focus-visible:ring-2 focus-visible:ring-emerald-700/20"
-                    />
-                  </div>
-                </>
-              ) : (
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="input-keterangan"
-                    className="text-xs font-bold text-slate-800 flex items-center gap-1.5"
+                        <div className="ipm-geo-panel">
+                          <GpsRadar
+                            point={radarPoint}
+                            zone={zone}
+                            detecting={gettingLocation}
+                            ageSeconds={gpsAgeSeconds}
+                            label={radarLabel}
+                            radius={radius}
+                            scale={radarScale}
+                          />
+
+                          <div aria-live="polite" className="mt-4 min-h-22 text-center">
+                            {gettingLocation ? (
+                              <>
+                                <p className="flex items-center justify-center gap-2 font-bold">
+                                  <Loader2
+                                    size={16}
+                                    className="animate-spin motion-reduce:animate-none"
+                                    style={{ color: "var(--pine)" }}
+                                  />
+                                  Mencari sinyal GPS
+                                </p>
+                                <p className="ipm-muted mt-1 text-sm">
+                                  Tunggu sebentar dan jangan tutup halaman ini.
+                                </p>
+                              </>
+                            ) : gpsReading && distance !== null ? (
+                              <>
+                                <p className="ipm-display ipm-num ipm-zone-text text-[2rem] font-extrabold leading-none">
+                                  {distance} m
+                                </p>
+                                <p className="ipm-zone-text mt-2 flex items-center justify-center gap-1.5 text-[0.9375rem] font-bold">
+                                  {zone === "in" ? (
+                                    <CheckCircle2 size={16} />
+                                  ) : (
+                                    <AlertCircle size={16} />
+                                  )}
+                                  {zone === "in"
+                                    ? "Kamu di area rapat"
+                                    : zone === "expired"
+                                    ? "Koordinat kedaluwarsa"
+                                    : "Di luar area rapat"}
+                                </p>
+                                <p className="ipm-muted ipm-num mt-1 text-sm">
+                                  Akurasi ±{gpsReading.accuracy} m.{" "}
+                                  {isGpsExpired
+                                    ? "Masa berlaku 90 detik habis."
+                                    : `Berlaku ${Math.max(
+                                        0,
+                                        GPS_FRESHNESS_SECONDS - gpsAgeSeconds
+                                      )} detik lagi.`}
+                                </p>
+                                {zone === "out" && distance !== null && (
+                                  <p className="mt-2 text-sm font-semibold" style={{ color: "var(--ink-2)" }}>
+                                    Dekati titik rapat sekitar {Math.max(1, distance - radius)} m lagi, lalu
+                                    cek ulang.
+                                  </p>
+                                )}
+                                {zone === "out" && gpsReading.accuracy > 50 && (
+                                  <p className="ipm-muted mt-1.5 text-sm">
+                                    Akurasi GPS cukup lebar. Di dalam gedung hasilnya sering meleset, jadi
+                                    coba dekat jendela atau area terbuka.
+                                  </p>
+                                )}
+                              </>
+                            ) : gpsError ? (
+                              <p className="text-[0.9375rem] font-semibold leading-snug" style={{ color: "var(--red)" }}>
+                                {gpsError}
+                              </p>
+                            ) : (
+                              <>
+                                <p className="font-bold">Lokasi belum dicek</p>
+                                <p className="ipm-muted mt-1 text-sm">
+                                  Ukur jarakmu ke titik rapat sebelum mengirim presensi.
+                                </p>
+                              </>
+                            )}
+                          </div>
+
+                          <div className="ipm-legend mt-3" aria-hidden="true">
+                            <span>
+                              <i style={{ background: "var(--ink)" }} />
+                              Titik rapat
+                            </span>
+                            <span>
+                              <i style={{ background: "var(--zone)" }} />
+                              Posisi kamu
+                            </span>
+                          </div>
+
+                          {!gettingLocation && (!gpsReading || isGpsExpired) && (
+                            <button
+                              type="button"
+                              onClick={requestLocation}
+                              className="ipm-btn ipm-btn-ghost ipm-focus mt-4"
+                            >
+                              <Navigation size={16} />
+                              <span>
+                                {gpsError
+                                  ? "Coba deteksi lagi"
+                                  : isGpsExpired
+                                  ? "Perbarui lokasi"
+                                  : "Deteksi lokasi saya"}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      </section>
+
+                      {codeBlock}
+                    </div>
+                    )
+                  ) : (
+                    <div key="alasan" className="ipm-swap">
+                      <label htmlFor="input-keterangan" className="ipm-label">
+                        Alasan {alasanLabel}
+                      </label>
+                      <textarea
+                        id="input-keterangan"
+                        rows={4}
+                        required
+                        maxLength={250}
+                        placeholder={`Tulis alasan ${alasanLabel} kamu secara singkat`}
+                        value={keterangan}
+                        onChange={(e) => setKeterangan(e.target.value)}
+                        className="ipm-field resize-none leading-relaxed"
+                      />
+                      <p className="ipm-muted ipm-num mt-1.5 text-right text-xs">
+                        {keterangan.length}/250
+                      </p>
+                    </div>
+                  )}
+
+                  <button
+                    ref={submitRef}
+                    type="submit"
+                    disabled={loading || !sesiAktif || (status === "hadir" && waitingMark)}
+                    className="ipm-btn ipm-btn-primary ipm-focus"
                   >
-                    <FileText size={14} className="text-amber-700" />
-                    <span>Alasan {status === "izin" ? "Izin" : "Sakit"}</span>
-                  </label>
-                  <textarea
-                    id="input-keterangan"
-                    rows={3}
-                    required
-                    maxLength={250}
-                    placeholder={`Tuliskan alasan ${status} kamu secara singkat...`}
-                    value={keterangan}
-                    onChange={(e) => setKeterangan(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-900 placeholder:text-slate-500 outline-none transition focus-visible:border-emerald-700 focus-visible:ring-2 focus-visible:ring-emerald-700/20 resize-none"
-                  />
-                </div>
+                    {loading ? (
+                      <>
+                        <Loader2 size={18} className="animate-spin motion-reduce:animate-none" />
+                        <span>Memverifikasi...</span>
+                      </>
+                    ) : (
+                      <>
+                        <ShieldCheck size={18} />
+                        <span>
+                          {status === "hadir"
+                            ? waitingMark
+                              ? "Menunggu lokasi ditandai"
+                              : "Kirim presensi"
+                            : `Kirim pengajuan ${alasanLabel}`}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                </form>
               )}
-
-              <button
-                type="submit"
-                disabled={loading || !sesiAktif}
-                className="w-full min-h-12 inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 py-3 text-xs font-bold text-white transition disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2"
-              >
-                {loading ? (
-                  <>
-                    <Loader2 size={16} className="animate-spin motion-reduce:animate-none" />
-                    <span>Memverifikasi...</span>
-                  </>
-                ) : (
-                  <>
-                    <ShieldCheck size={16} />
-                    <span>
-                      {status === "hadir"
-                        ? "Kirim Presensi"
-                        : `Kirim Pengajuan ${status === "izin" ? "Izin" : "Sakit"}`}
-                    </span>
-                  </>
-                )}
-              </button>
-            </form>
-          )}
-        </section>
+            </div>
+          </article>
+        )}
       </div>
     </main>
   );

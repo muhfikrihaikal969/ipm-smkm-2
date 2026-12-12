@@ -96,7 +96,7 @@ export default function KontakClient() {
     "w-full rounded-xl border border-slate-700/80 bg-slate-900/90 px-4 py-3 text-sm text-white placeholder-slate-400 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20";
 
   return (
-    <main className="min-h-screen bg-[#0B132B] text-slate-100 pt-20 overflow-hidden relative">
+    <main className="min-h-screen bg-surface-dark text-slate-100 pt-20 overflow-hidden relative">
       
       {/* POP-UP TOAST NOTIFICATION MELAYANG */}
       {toast.show && (
@@ -352,7 +352,7 @@ export default function KontakClient() {
             </div>
           </div>
 
-          <div className="relative mt-12 overflow-hidden rounded-3xl border border-slate-800 bg-[#0B132B] shadow-2xl">
+          <div className="relative mt-12 overflow-hidden rounded-3xl border border-slate-800 bg-surface-dark shadow-2xl">
             <iframe
               title="Lokasi SMK Muhammadiyah 2 Cileungsi"
               src="https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d3964.8327914844397!2d106.974443!3d-6.4155!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x2e69931b268f7633%3A0xb35e16544a4d6f85!2sSMK%20Muhammadiyah%202%20Cileungsi!5e0!3m2!1sid!2sid!4v1710000000000!5m2!1sid!2sid"
@@ -364,7 +364,7 @@ export default function KontakClient() {
               referrerPolicy="no-referrer-when-downgrade"
               className="w-full"
             />
-            <div className="absolute bottom-0 inset-x-0 flex flex-col items-start justify-between gap-4 bg-[#0B132B]/90 p-6 backdrop-blur-md sm:flex-row sm:items-center sm:p-8">
+            <div className="absolute bottom-0 inset-x-0 flex flex-col items-start justify-between gap-4 bg-surface-dark/90 p-6 backdrop-blur-md sm:flex-row sm:items-center sm:p-8">
               <div>
                 <h4 className="text-base font-bold text-white sm:text-lg">
                   SMK Muhammadiyah 2 Cileungsi

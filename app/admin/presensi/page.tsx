@@ -1,1555 +1,1045 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  ArrowLeft,
-  Plus,
-  Clock,
-  KeyRound,
-  CheckCircle2,
-  AlertCircle,
-  X,
-  FileText,
-  Printer,
-  Loader2,
-  UserPlus,
-  Bell,
-  BellRing,
-  Filter,
-  Users,
-  Check,
-  Timer,
-  Hourglass,
-  AlertTriangle,
-  Search,
-  Trash2,
+  ArrowLeft, Plus, KeyRound, CheckCircle2, AlertCircle, X, Loader2, UserPlus, BellRing,
+  Timer, Hourglass, AlertTriangle, Search, Trash2, Copy, Download, Share2, Printer,
+  MessageCircle, Maximize2, ChevronDown, ClipboardList, Radio, Users, Pencil, MapPin, Crosshair, ExternalLink,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 
+/* ---------- Tipe ---------- */
 type MetodePresensi = "gps" | "hybrid" | "kiosk";
-
+type Status = "hadir" | "izin" | "sakit";
+type ModeLokasi = "sekolah" | "kustom" | "tanpa";
 type Sesi = {
-  id: string;
-  nama_kegiatan: string;
-  kode_akses: string;
-  waktu_buka: string;
-  waktu_tutup: string;
-  is_active: boolean;
-  metode?: MetodePresensi;
+  id: string; nama_kegiatan: string; kode_akses: string; waktu_buka: string; waktu_tutup: string; is_active: boolean; metode?: MetodePresensi;
+  mode_lokasi?: ModeLokasi; lokasi_nama?: string | null; lokasi_lat?: number | null; lokasi_lng?: number | null; radius_m?: number | null;
+  lokasi_akurasi?: number | null; lokasi_ditandai_at?: string | null;
 };
+type Titik = { lat: number; lng: number; acc: number };
+type Anggota = { id: string; nama: string; bidang: string };
+type RekapRow = { anggota_id: string; nama: string; bidang: string; total_hadir: number; total_izin: number; total_sakit: number };
+type LogDetail = { id: string; sesi_id: string; anggota_id: string; status: Status; keterangan: string | null; waktu_absen: string; created_at?: string; anggota?: { nama: string; bidang: string } };
+type Row = { key: string; anggotaId: string; nama: string; bidang: string; status: Status | "belum"; waktu?: string; ket?: string | null };
+type Filter = "semua" | Status | "belum";
+type Toast = { type: "success" | "error" | "masuk"; message: string; sub?: string };
 
-type Anggota = {
-  id: string;
-  nama: string;
-  bidang: string;
+/* ---------- Konstanta & helper ---------- */
+const STATUS: Record<Status | "belum", { label: string; chip: string; bar: string; text: string }> = {
+  hadir: { label: "Hadir", chip: "bg-ipm-green/15 text-[#007a3b]", bar: "bg-ipm-green", text: "text-[#00843f]" },
+  izin: { label: "Izin", chip: "bg-ipm-blue/10 text-ipm-blue", bar: "bg-ipm-blue", text: "text-ipm-blue" },
+  sakit: { label: "Sakit", chip: "bg-ipm-yellow/30 text-[#7a5a00]", bar: "bg-ipm-yellow", text: "text-[#8a6500]" },
+  belum: { label: "Belum absen", chip: "bg-slate-100 text-ink-secondary", bar: "bg-slate-200", text: "text-ink-secondary" },
 };
+const METODE: { v: MetodePresensi; label: string; note: string }[] = [
+  { v: "gps", label: "GPS mandiri", note: "Lokasi + kode akses" },
+  { v: "hybrid", label: "Hybrid", note: "GPS + kiosk NFC" },
+  { v: "kiosk", label: "Kiosk", note: "NFC & kamera" },
+];
+const FOCUS = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ipm-blue";
+const BTN = `inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
+const BTN_PRIMARY = `${BTN} bg-ipm-blue text-white hover:bg-ipm-blue/90`;
+const BTN_LINE = `${BTN} border border-slate-300 bg-white text-slate-700 hover:bg-slate-50`;
+const INPUT = "min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 text-sm outline-none transition placeholder:text-slate-400 focus:border-ipm-blue focus:ring-4 focus:ring-ipm-blue/15";
+const CARD = "rounded-2xl border border-border-subtle bg-white";
+const TZ = "Asia/Jakarta";
 
-type RekapRow = {
-  anggota_id: string;
-  nama: string;
-  bidang: string;
-  total_hadir: number;
-  total_izin: number;
-  total_sakit: number;
+const fmtTime = (iso?: string) => {
+  const d = iso ? new Date(iso) : null;
+  return d && !isNaN(d.getTime()) ? d.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", timeZone: TZ }).replace(".", ":") : "–";
 };
-
-type LogDetail = {
-  id: string;
-  sesi_id: string;
-  anggota_id: string;
-  status: "hadir" | "izin" | "sakit";
-  keterangan: string | null;
-  waktu_absen: string;
-  created_at?: string;
-  anggota?: { nama: string; bidang: string };
+const fmtDate = (iso: string) => new Date(iso).toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric", timeZone: TZ });
+const fmtSisa = (s: number) => (s <= 0 ? "Waktu habis" : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`);
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+const csvCell = (v: string | number) => {
+  let s = String(v ?? "");
+  if (/^[=+\-@]/.test(s)) s = "'" + s; // cegah formula injection di Excel
+  return `"${s.replace(/"/g, '""')}"`;
 };
+function download(name: string, text: string, mime: string) {
+  const url = URL.createObjectURL(new Blob(["\ufeff" + text], { type: mime }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
 
+/* ---------- Lokasi presensi ---------- */
+const SCHOOL_NAME = "SMK Muhammadiyah 2 Cileungsi";
+const LOKASI_MODE: { v: ModeLokasi; label: string; note: string }[] = [
+  { v: "sekolah", label: "Di sekolah", note: "Radius 100 m" },
+  { v: "kustom", label: "Di luar sekolah", note: "Titik ditandai admin" },
+  { v: "tanpa", label: "Tanpa lokasi", note: "Hanya kode akses" },
+];
+const RADIUS_PILIHAN = [200, 300, 500];
+const MAX_MARK_ACCURACY_M = 50; // titik dengan akurasi lebih lebar dari ini ditolak
+const mapsUrl = (lat: number, lng: number) => `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
+
+function getFix(): Promise<Titik> {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return reject(new Error("Browser ini tidak mendukung GPS."));
+    navigator.geolocation.getCurrentPosition(
+      (p) => resolve({ lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy) }),
+      (e) => reject(new Error(e.code === e.PERMISSION_DENIED ? "Izin lokasi ditolak. Aktifkan GPS dan izinkan akses lokasi di browser." : "Gagal mengambil lokasi. Pastikan GPS aktif dan coba lagi.")),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
+    );
+  });
+}
+
+/* ---------- Komponen kecil ---------- */
+function LokasiBar({ s, busy, onMark, dark }: { s: Sesi; busy: boolean; onMark: () => void; dark: boolean }) {
+  const mode: ModeLokasi = s.mode_lokasi ?? "sekolah";
+  const hasPoint = s.lokasi_lat != null && s.lokasi_lng != null;
+  const muted = dark ? "text-slate-300" : "text-ink-secondary";
+  const strong = dark ? "text-white" : "text-ink-primary";
+  if (mode === "tanpa") {
+    return <p className={`flex items-center gap-1.5 text-sm ${muted}`}><MapPin size={15} aria-hidden="true" className="shrink-0" /> Tanpa cek lokasi, hanya kode akses.</p>;
+  }
+  const unmarked = mode === "kustom" && !hasPoint;
+  const outline = dark ? "border border-white/25 text-white hover:bg-white/10" : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50";
+  return (
+    <div className="space-y-2">
+      <p className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm ${muted}`}>
+        <MapPin size={15} aria-hidden="true" className="shrink-0" />
+        <span className={`font-semibold ${strong}`}>{mode === "sekolah" ? SCHOOL_NAME : s.lokasi_nama || "Lokasi rapat"}</span>
+        <span>radius {s.radius_m ?? 100} m</span>
+        {mode === "kustom" && hasPoint && <span className="tabular-nums">ditandai {fmtTime(s.lokasi_ditandai_at ?? undefined)}{s.lokasi_akurasi ? `, akurasi ±${s.lokasi_akurasi} m` : ""}</span>}
+      </p>
+      {unmarked && (
+        <div className={`flex flex-wrap items-center gap-3 rounded-xl p-3 ${dark ? "bg-ipm-yellow/15" : "border border-amber-200 bg-amber-50"}`}>
+          <p className={`min-w-0 flex-1 text-sm font-medium ${dark ? "text-ipm-yellow" : "text-amber-900"}`}>Lokasi belum ditandai. Anggota belum bisa presensi hadir sampai ada admin yang menandainya.</p>
+          {s.is_active && (
+            <button type="button" onClick={onMark} disabled={busy} className={`${BTN} ${dark ? "bg-ipm-yellow text-slate-900 hover:bg-ipm-yellow/90" : "bg-ipm-blue text-white hover:bg-ipm-blue/90"}`}>
+              {busy ? <Loader2 size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Crosshair size={16} aria-hidden="true" />} Pakai lokasi saya sekarang
+            </button>
+          )}
+        </div>
+      )}
+      {mode === "kustom" && hasPoint && (
+        <div className="flex flex-wrap gap-2">
+          <a href={mapsUrl(s.lokasi_lat as number, s.lokasi_lng as number)} target="_blank" rel="noopener noreferrer" className={`${BTN} min-h-10 px-3 ${outline}`}>Lihat di Google Maps <ExternalLink size={14} aria-hidden="true" /></a>
+          {s.is_active && (
+            <button type="button" onClick={onMark} disabled={busy} className={`${BTN} min-h-10 px-3 ${outline}`}>
+              {busy ? <Loader2 size={15} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Crosshair size={15} aria-hidden="true" />} Tandai ulang
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+function Modal({ labelId, children }: { labelId: string; children: React.ReactNode }) {
+  return (
+    <div role="dialog" aria-modal="true" aria-labelledby={labelId} className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-4 sm:items-center">
+      <div className="w-full max-w-md space-y-5 rounded-2xl bg-white p-5 shadow-xl sm:p-6">{children}</div>
+    </div>
+  );
+}
+
+function Field({ id, label, children }: { id: string; label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <label htmlFor={id} className="mb-1.5 block text-sm font-medium text-slate-800">{label}</label>
+      {children}
+    </div>
+  );
+}
+
+function Segmented<T extends string>({ value, onChange, options, label }: { value: T; onChange: (v: T) => void; options: { v: T; label: string }[]; label: string }) {
+  return (
+    <div role="group" aria-label={label} className="grid auto-cols-fr grid-flow-col gap-1 rounded-xl bg-slate-100 p-1">
+      {options.map((o) => (
+        <button key={o.v} type="button" aria-pressed={value === o.v} onClick={() => onChange(o.v)}
+          className={`min-h-10 cursor-pointer rounded-lg px-3 text-sm font-semibold transition-colors ${FOCUS} ${value === o.v ? "bg-white text-ipm-blue shadow-sm" : "text-ink-secondary hover:text-ink-primary"}`}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/* ---------- Halaman ---------- */
 export default function AdminPresensiPage() {
   const router = useRouter();
   const [authChecked, setAuthChecked] = useState(false);
-
-  const [activeTab, setActiveTab] = useState<"sesi" | "manual" | "rekap">("rekap");
-  const [rekapSubTab, setRekapSubTab] = useState<"per_sesi" | "keseluruhan">("per_sesi");
-
+  const [activeTab, setActiveTab] = useState<"rekap" | "sesi" | "manual">("rekap");
+  const [subTab, setSubTab] = useState<"per_sesi" | "keseluruhan">("per_sesi");
   const [sesiList, setSesiList] = useState<Sesi[]>([]);
   const [anggotaList, setAnggotaList] = useState<Anggota[]>([]);
   const [rekapList, setRekapList] = useState<RekapRow[]>([]);
-  const [selectedSesiFilter, setSelectedSesiFilter] = useState<string>("");
-  const [statusFilter, setStatusFilter] = useState<"semua" | "hadir" | "izin" | "sakit">("semua");
   const [logSesiList, setLogSesiList] = useState<LogDetail[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-
-  const [searchKeseluruhan, setSearchKeseluruhan] = useState<string>("");
-  const [searchPerSesi, setSearchPerSesi] = useState<string>("");
+  const [selectedSesi, setSelectedSesi] = useState("");
+  const [statusFilter, setStatusFilter] = useState<Filter>("semua");
+  const [sortRekap, setSortRekap] = useState<"nama" | "terbanyak" | "tersedikit">("terbanyak");
+  const [search, setSearch] = useState("");
+  const [loading, setLoading] = useState(true);
 
   const [namaKegiatan, setNamaKegiatan] = useState("");
-  const [durasiMenit, setDurasiMenit] = useState<number>(15);
-  const [metodeSesi, setMetodeSesi] = useState<MetodePresensi>("gps");
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [durasi, setDurasi] = useState(15);
+  const [metode, setMetode] = useState<MetodePresensi>("gps");
+  const [modeLokasi, setModeLokasi] = useState<ModeLokasi>("sekolah");
+  const [lokasiNama, setLokasiNama] = useState("");
+  const [radiusM, setRadiusM] = useState(300);
+  const [titik, setTitik] = useState<Titik | null>(null);
+  const [marking, setMarking] = useState<string | null>(null); // "form" atau id sesi
+  const [submitting, setSubmitting] = useState(false);
+  const [manualSesi, setManualSesi] = useState("");
+  const [manualAnggota, setManualAnggota] = useState("");
+  const [manualStatus, setManualStatus] = useState<Status>("hadir");
 
-  const [selectedSesiManual, setSelectedSesiManual] = useState("");
-  const [selectedAnggotaManual, setSelectedAnggotaManual] = useState("");
-  const [statusManual, setStatusManual] = useState<"hadir" | "izin" | "sakit">("hadir");
+  const [deleting, setDeleting] = useState<Sesi | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [editing, setEditing] = useState<Row | null>(null);
+  const [editStatus, setEditStatus] = useState<Status>("hadir");
+  const [editKet, setEditKet] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [manualPromptId, setManualPromptId] = useState<string | null>(null);
+  const [dismissed, setDismissed] = useState<Set<string>>(new Set());
+  const [tambah, setTambah] = useState(5);
+  const [projector, setProjector] = useState(false);
+  const [unread, setUnread] = useState(0);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const [now, setNow] = useState(() => Date.now());
 
-  const [deletingSesi, setDeletingSesi] = useState<Sesi | null>(null);
-  const [isDeleting, setIsDeleting] = useState<boolean>(false);
+  const showToast = useCallback((type: Toast["type"], message: string, sub?: string) => setToast({ type, message, sub }), []);
 
-  const [unreadCount, setUnreadCount] = useState<number>(0);
-  const [realtimePopup, setRealtimePopup] = useState<{
-    show: boolean;
-    nama: string;
-    status: string;
-    keterangan: string;
-  }>({ show: false, nama: "", status: "", keterangan: "" });
-
-  const [sisaDetikMap, setSisaDetikMap] = useState<Record<string, number>>({});
-  const [showExtendModal, setShowExtendModal] = useState<boolean>(false);
-  const [activePromptSesiId, setActivePromptSesiId] = useState<string | null>(null);
-  const [dismissedSesiPrompts, setDismissedSesiPrompts] = useState<Set<string>>(new Set());
-  const [tambahanMenit, setTambahanMenit] = useState<number>(5);
-
-  const [toast, setToast] = useState<{
-    show: boolean;
-    type: "success" | "error";
-    message: string;
-  }>({
-    show: false,
-    type: "success",
-    message: "",
-  });
-
-  const selectedSesiFilterRef = useRef(selectedSesiFilter);
-  useEffect(() => {
-    selectedSesiFilterRef.current = selectedSesiFilter;
-  }, [selectedSesiFilter]);
-
-  const anggotaMap = useMemo(() => {
-    const map = new Map<string, Anggota>();
-    anggotaList.forEach((a) => map.set(a.id, a));
-    return map;
-  }, [anggotaList]);
-
-  const showToast = useCallback((type: "success" | "error", message: string) => {
-    setToast({ show: true, type, message });
-  }, []);
+  const anggotaMap = new Map(anggotaList.map((a) => [a.id, a]));
 
   useEffect(() => {
-    if (!toast.show) return;
-    const timer = setTimeout(() => {
-      setToast((prev) => ({ ...prev, show: false }));
-    }, 3500);
-    return () => clearTimeout(timer);
-  }, [toast.show]);
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), toast.type === "masuk" ? 5000 : 3500);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  /* Prompt perpanjangan: dibuka manual lewat tombol, atau otomatis saat sisa waktu <= 60 detik */
+  const leftOf = (s: Sesi) => Math.floor((new Date(s.waktu_tutup).getTime() - now) / 1000);
+  const sisaOf = (s: Sesi) => Math.max(0, leftOf(s));
+  const promptSesi =
+    (manualPromptId ? sesiList.find((s) => s.id === manualPromptId) : undefined) ??
+    sesiList.find((s) => s.is_active && leftOf(s) > 0 && leftOf(s) <= 60 && !dismissed.has(s.id));
 
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        if (deletingSesi && !isDeleting) setDeletingSesi(null);
-        if (showExtendModal) {
-          setShowExtendModal(false);
-          setActivePromptSesiId(null);
-        }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setProjector(false);
+      if (deleting && !isDeleting) setDeleting(null);
+      if (editing && !saving) setEditing(null);
+      if (promptSesi) {
+        if (!manualPromptId) setDismissed((p) => new Set(p).add(promptSesi.id));
+        setManualPromptId(null);
       }
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [deletingSesi, isDeleting, showExtendModal]);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [deleting, isDeleting, editing, saving, promptSesi, manualPromptId]);
 
-  const fetchLogSesi = useCallback(
-    async (sesiId: string) => {
-      if (!sesiId) {
-        setLogSesiList([]);
-        return;
-      }
-      const supabase = createClient();
-      const { data, error } = await supabase
-        .from("log_presensi")
-        .select("*")
-        .eq("sesi_id", sesiId);
+  /* ---------- Data ---------- */
+  const fetchLog = useCallback(async (sesiId: string) => {
+    if (!sesiId) return setLogSesiList([]);
+    const { data, error } = await createClient().from("log_presensi").select("*").eq("sesi_id", sesiId);
+    if (error) { showToast("error", `Gagal memuat log: ${error.message}`); return setLogSesiList([]); }
+    const t = (l: LogDetail) => new Date(l.waktu_absen || l.created_at || 0).getTime();
+    setLogSesiList(((data ?? []) as LogDetail[]).sort((a, b) => t(b) - t(a)));
+  }, [showToast]);
 
-      if (error) {
-        showToast("error", `Gagal memuat log: ${error.message}`);
-        setLogSesiList([]);
-        return;
-      }
-
-      if (data) {
-        const sorted = (data as LogDetail[]).sort((a, b) => {
-          const timeA = new Date(a.waktu_absen || a.created_at || 0).getTime();
-          const timeB = new Date(b.waktu_absen || b.created_at || 0).getTime();
-          return timeB - timeA;
-        });
-        setLogSesiList(sorted);
-      } else {
-        setLogSesiList([]);
-      }
-    },
-    [showToast]
-  );
-
-  const loadData = useCallback(async () => {
-    const supabase = createClient();
+  const loadData = useCallback(async (preferredId: string = "") => {
+    const sb = createClient();
     const [{ data: sesiData }, { data: rekapData }, { data: anggotaData }] = await Promise.all([
-      supabase.from("sesi_presensi").select("*").order("created_at", { ascending: false }),
-      supabase.from("vw_rekap_presensi").select("*"),
-      supabase.from("anggota").select("id, nama, bidang").order("nama", { ascending: true }),
+      sb.from("sesi_presensi").select("*").order("created_at", { ascending: false }),
+      sb.from("vw_rekap_presensi").select("*"),
+      sb.from("anggota").select("id, nama, bidang").order("nama", { ascending: true }),
     ]);
-
     if (sesiData) {
-      setSesiList(sesiData);
-      if (sesiData.length > 0) {
-        const isStillExist = sesiData.some((s) => s.id === selectedSesiFilterRef.current);
-        const targetId = isStillExist ? selectedSesiFilterRef.current : sesiData[0].id;
-
-        selectedSesiFilterRef.current = targetId;
-        setSelectedSesiFilter(targetId);
-        fetchLogSesi(targetId);
-      } else {
-        selectedSesiFilterRef.current = "";
-        setSelectedSesiFilter("");
-        setLogSesiList([]);
-      }
+      setSesiList(sesiData as Sesi[]);
+      const target = sesiData.some((s) => s.id === preferredId) ? preferredId : (sesiData[0]?.id ?? "");
+      setSelectedSesi(target);
+      fetchLog(target);
     }
-
-    if (rekapData) setRekapList(rekapData);
-    if (anggotaData) setAnggotaList(anggotaData);
+    if (rekapData) setRekapList(rekapData as RekapRow[]);
+    if (anggotaData) setAnggotaList(anggotaData as Anggota[]);
+    setNow(Date.now());
     setLoading(false);
-  }, [fetchLogSesi]);
+  }, [fetchLog]);
 
-  // Verify authenticated admin session before loading member attendance records.
   useEffect(() => {
-    let isMounted = true;
-    async function verifyAndLoad() {
-      const supabase = createClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-
-      if (!isMounted) return;
-
-      if (!user) {
-        router.replace("/login");
-        return;
-      }
-
+    let mounted = true;
+    (async () => {
+      const { data: { user } } = await createClient().auth.getUser();
+      if (!mounted) return;
+      if (!user) return router.replace("/login");
       setAuthChecked(true);
-      await loadData();
-    }
-    verifyAndLoad();
-    return () => {
-      isMounted = false;
-    };
+      await loadData("");
+    })();
+    return () => { mounted = false; };
   }, [loadData, router]);
 
+  /* Detik berjalan hanya saat ada sesi aktif */
+  const hasActive = sesiList.some((s) => s.is_active);
   useEffect(() => {
-    const interval = setInterval(() => {
-      const newMap: Record<string, number> = {};
-      const now = Date.now();
+    if (!hasActive) return;
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [hasActive]);
 
-      sesiList.forEach((s) => {
-        if (s.is_active) {
-          const diffSeconds = Math.max(
-            0,
-            Math.floor((new Date(s.waktu_tutup).getTime() - now) / 1000)
-          );
-          newMap[s.id] = diffSeconds;
-
-          if (
-            diffSeconds > 0 &&
-            diffSeconds <= 60 &&
-            !dismissedSesiPrompts.has(s.id) &&
-            !showExtendModal
-          ) {
-            setActivePromptSesiId(s.id);
-            setShowExtendModal(true);
-          }
-        }
-      });
-
-      setSisaDetikMap(newMap);
-    }, 1000);
-
-    return () => clearInterval(interval);
-  }, [sesiList, dismissedSesiPrompts, showExtendModal]);
-
+  /* Realtime: presensi masuk */
   useEffect(() => {
     if (!authChecked) return;
-    const supabase = createClient();
-
-    const channel = supabase
-      .channel("admin_realtime_presensi")
-      .on(
-        "postgres_changes",
-        { event: "INSERT", schema: "public", table: "log_presensi" },
-        async (payload) => {
-          setUnreadCount((prev) => prev + 1);
-
-          const { data: newLog } = await supabase
-            .from("log_presensi")
-            .select("id, anggota_id, status, keterangan")
-            .eq("id", payload.new.id)
-            .single();
-
-          if (newLog) {
-            const memberInfo = anggotaMap.get(newLog.anggota_id);
-            const namaSiswa = memberInfo?.nama || "Anggota";
-
-            setRealtimePopup({
-              show: true,
-              nama: namaSiswa,
-              status: newLog.status,
-              keterangan: newLog.keterangan || "-",
-            });
-
-            setTimeout(() => {
-              setRealtimePopup((prev) => ({ ...prev, show: false }));
-            }, 6000);
-          }
-
-          loadData();
-          if (selectedSesiFilterRef.current) {
-            fetchLogSesi(selectedSesiFilterRef.current);
-          }
-        }
-      )
+    const sb = createClient();
+    const ch = sb.channel("admin_realtime_presensi")
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "log_presensi" }, (payload) => {
+        const r = payload.new as { anggota_id: string; status: Status; keterangan: string | null };
+        setUnread((n) => n + 1);
+        showToast("masuk", anggotaList.find((a) => a.id === r.anggota_id)?.nama ?? "Anggota", `${STATUS[r.status]?.label ?? r.status}${r.keterangan ? `. ${r.keterangan}` : ""}`);
+        loadData(selectedSesi);
+      })
       .subscribe();
+    return () => { sb.removeChannel(ch); };
+  }, [authChecked, loadData, showToast, anggotaList, selectedSesi]);
 
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [authChecked, loadData, fetchLogSesi, anggotaMap]);
+  const pickSesi = (id: string) => { setSelectedSesi(id); setStatusFilter("semua"); fetchLog(id); };
 
-  const handleSelectSesiChange = (sesiId: string) => {
-    selectedSesiFilterRef.current = sesiId;
-    setSelectedSesiFilter(sesiId);
-    fetchLogSesi(sesiId);
-  };
-
-  async function handleBuatSesi(e: React.FormEvent) {
-    e.preventDefault();
-    if (durasiMenit <= 0) {
-      showToast("error", "Durasi sesi minimal 1 menit.");
-      return;
-    }
-
-    setIsSubmitting(true);
-    const supabase = createClient();
-
-    await supabase.from("sesi_presensi").update({ is_active: false }).eq("is_active", true);
-
-    const array = new Uint32Array(1);
-    crypto.getRandomValues(array);
-    const kodeRandom = String(100000 + (array[0] % 900000));
-
-    const waktuBuka = new Date();
-    const waktuTutup = new Date(waktuBuka.getTime() + durasiMenit * 60000);
-
-    const { error } = await supabase.from("sesi_presensi").insert([
-      {
-        nama_kegiatan: namaKegiatan.trim(),
-        kode_akses: kodeRandom,
-        waktu_buka: waktuBuka.toISOString(),
-        waktu_tutup: waktuTutup.toISOString(),
-        is_active: true,
-        metode: metodeSesi,
-      },
-    ]);
-
-    setIsSubmitting(false);
-
-    if (error) {
-      showToast("error", `Gagal membuka sesi: ${error.message}`);
-    } else {
-      showToast("success", `Rapat dibuka (${durasiMenit} menit). Kode Akses: ${kodeRandom}`);
-      setNamaKegiatan("");
-      loadData();
-    }
-  }
-
-  async function handlePerpanjangSesi() {
-    if (!activePromptSesiId || tambahanMenit <= 0) return;
-
-    const targetSesi = sesiList.find((s) => s.id === activePromptSesiId);
-    if (!targetSesi) return;
-
-    const supabase = createClient();
-    const currentWaktuTutup = new Date(targetSesi.waktu_tutup).getTime();
-    const waktuTutupBaru = new Date(
-      Math.max(Date.now(), currentWaktuTutup) + tambahanMenit * 60000
-    );
-
-    const { error } = await supabase
-      .from("sesi_presensi")
-      .update({ waktu_tutup: waktuTutupBaru.toISOString(), is_active: true })
-      .eq("id", activePromptSesiId);
-
-    if (error) {
-      showToast("error", "Gagal memperpanjang waktu sesi.");
-    } else {
-      showToast("success", `Sesi diperpanjang +${tambahanMenit} menit.`);
-      setShowExtendModal(false);
-      setActivePromptSesiId(null);
-      loadData();
-    }
-  }
-
-  function handleTolakPerpanjang() {
-    if (activePromptSesiId) {
-      setDismissedSesiPrompts((prev) => new Set(prev).add(activePromptSesiId));
-    }
-    setShowExtendModal(false);
-    setActivePromptSesiId(null);
-  }
-
-  async function handlePresensiManual(e: React.FormEvent) {
-    e.preventDefault();
-    if (!selectedSesiManual || !selectedAnggotaManual) {
-      showToast("error", "Pilih sesi kegiatan dan nama anggota.");
-      return;
-    }
-
-    setIsSubmitting(true);
-    const supabase = createClient();
-
-    const { error } = await supabase.from("log_presensi").insert([
-      {
-        sesi_id: selectedSesiManual,
-        anggota_id: selectedAnggotaManual,
-        status: statusManual,
-        keterangan: "Input Manual oleh Admin (Susulan)",
-      },
-    ]);
-
-    setIsSubmitting(false);
-
-    if (error) {
-      if (error.code === "23505") {
-        showToast("error", "Anggota ini sudah terdata pada sesi tersebut.");
+  /* ---------- Aksi ---------- */
+  async function ambilTitikForm() {
+    setMarking("form");
+    try {
+      const f = await getFix();
+      if (f.acc > MAX_MARK_ACCURACY_M) {
+        setTitik(null);
+        showToast("error", `Akurasi GPS ±${f.acc} m terlalu lebar.`, "Keluar ke area terbuka lalu coba lagi, atau tandai titik setelah sesi dibuka.");
       } else {
-        showToast("error", `Gagal menyimpan: ${error.message}`);
+        setTitik(f);
+        showToast("success", `Titik ditandai, akurasi ±${f.acc} m.`);
       }
-    } else {
-      showToast("success", "Presensi susulan berhasil disimpan.");
-      setSelectedAnggotaManual("");
-      loadData();
-      if (selectedSesiFilterRef.current) {
-        fetchLogSesi(selectedSesiFilterRef.current);
-      }
+    } catch (e) {
+      showToast("error", e instanceof Error ? e.message : "Gagal mengambil lokasi.");
+    } finally {
+      setMarking(null);
     }
   }
 
-  async function handleTutupSesi(id: string) {
-    const supabase = createClient();
-    await supabase.from("sesi_presensi").update({ is_active: false }).eq("id", id);
+  async function tandaiLokasi(sesi: Sesi) {
+    setMarking(sesi.id);
+    try {
+      const f = await getFix();
+      if (f.acc > MAX_MARK_ACCURACY_M) {
+        showToast("error", `Akurasi GPS ±${f.acc} m terlalu lebar.`, "Keluar ke area terbuka lalu coba lagi.");
+        return;
+      }
+      const sb = createClient();
+      const { data: { user } } = await sb.auth.getUser();
+      const { error } = await sb.from("sesi_presensi").update({
+        lokasi_lat: f.lat, lokasi_lng: f.lng, lokasi_akurasi: f.acc,
+        lokasi_ditandai_oleh: user?.id ?? null, lokasi_ditandai_at: new Date().toISOString(),
+      }).eq("id", sesi.id);
+      if (error) return showToast("error", `Gagal menandai lokasi: ${error.message}`);
+      showToast("success", "Lokasi rapat ditandai.", `Akurasi ±${f.acc} m. Anggota bisa langsung presensi.`);
+      loadData(selectedSesi);
+    } catch (e) {
+      showToast("error", e instanceof Error ? e.message : "Gagal mengambil lokasi.");
+    } finally {
+      setMarking(null);
+    }
+  }
+
+  async function handleBuat(e: React.FormEvent) {
+    e.preventDefault();
+    if (durasi <= 0) return showToast("error", "Durasi sesi minimal 1 menit.");
+    const lokasiMode: ModeLokasi = metode === "kiosk" ? "sekolah" : modeLokasi;
+    if (lokasiMode === "kustom" && lokasiNama.trim().length < 3) return showToast("error", "Isi nama lokasi rapat, minimal 3 karakter.");
+    setSubmitting(true);
+    const sb = createClient();
+    await sb.from("sesi_presensi").update({ is_active: false }).eq("is_active", true);
+    const arr = new Uint32Array(1);
+    crypto.getRandomValues(arr);
+    const kode = String(100000 + (arr[0] % 900000));
+    const { data: { user } } = await sb.auth.getUser();
+    const lokasi = lokasiMode === "kustom"
+      ? {
+          mode_lokasi: "kustom", lokasi_nama: lokasiNama.trim(), radius_m: radiusM,
+          ...(titik ? { lokasi_lat: titik.lat, lokasi_lng: titik.lng, lokasi_akurasi: titik.acc, lokasi_ditandai_oleh: user?.id ?? null, lokasi_ditandai_at: new Date().toISOString() } : {}),
+        }
+      : { mode_lokasi: lokasiMode, radius_m: 100 };
+    const buka = new Date();
+    const { data, error } = await sb.from("sesi_presensi").insert([{
+      nama_kegiatan: namaKegiatan.trim(), kode_akses: kode, waktu_buka: buka.toISOString(),
+      waktu_tutup: new Date(buka.getTime() + durasi * 60000).toISOString(), is_active: true, metode, ...lokasi,
+    }]).select("id").single();
+    setSubmitting(false);
+    if (error) return showToast("error", `Gagal membuka sesi: ${error.message}`);
+    const newSessionId = data?.id ?? selectedSesi;
+    setSelectedSesi(newSessionId);
+    setNamaKegiatan("");
+    setModeLokasi("sekolah"); setLokasiNama(""); setTitik(null); setRadiusM(300);
+    setActiveTab("rekap");
+    setSubTab("per_sesi");
+    showToast("success", `Sesi dibuka. Kode akses: ${kode}`, lokasiMode === "kustom" && !titik ? "Jangan lupa tandai lokasi rapat dari tab Presensi." : undefined);
+    loadData(newSessionId);
+  }
+
+  async function handlePerpanjang() {
+    const s = promptSesi;
+    if (!s || tambah <= 0) return;
+    // eslint-disable-next-line react-hooks/purity
+    const baru = new Date(Math.max(Date.now(), new Date(s.waktu_tutup).getTime()) + tambah * 60000);
+    const { error } = await createClient().from("sesi_presensi").update({ waktu_tutup: baru.toISOString(), is_active: true }).eq("id", s.id);
+    if (error) return showToast("error", "Gagal memperpanjang waktu sesi.");
+    showToast("success", `Sesi diperpanjang ${tambah} menit.`);
+    setManualPromptId(null);
+    await loadData(selectedSesi);
+  }
+
+  function handleTolak() {
+    if (promptSesi && !manualPromptId) setDismissed((p) => new Set(p).add(promptSesi.id));
+    setManualPromptId(null);
+  }
+
+  async function insertLog(sesiId: string, anggotaId: string, status: Status) {
+    const { error } = await createClient().from("log_presensi").insert([{ sesi_id: sesiId, anggota_id: anggotaId, status, keterangan: "Input Manual oleh Admin (Susulan)" }]);
+    if (error) { showToast("error", error.code === "23505" ? "Anggota ini sudah terdata pada sesi tersebut." : `Gagal menyimpan: ${error.message}`); return false; }
+    return true;
+  }
+
+  async function handleManual(e: React.FormEvent) {
+    e.preventDefault();
+    if (!manualSesi || !manualAnggota) return showToast("error", "Pilih sesi kegiatan dan nama anggota.");
+    setSubmitting(true);
+    const ok = await insertLog(manualSesi, manualAnggota, manualStatus);
+    setSubmitting(false);
+    if (ok) { showToast("success", "Presensi susulan berhasil disimpan."); setManualAnggota(""); loadData(selectedSesi); }
+  }
+
+  async function quickMark(anggotaId: string, status: Status) {
+    if (selectedSesi && (await insertLog(selectedSesi, anggotaId, status))) { showToast("success", `Dicatat ${STATUS[status].label.toLowerCase()}.`); loadData(selectedSesi); }
+  }
+
+  function openEdit(r: Row) {
+    setEditing(r);
+    setEditStatus(r.status === "belum" ? "hadir" : r.status);
+    setEditKet(r.ket && !r.ket.startsWith("Input Manual") ? r.ket : "");
+  }
+
+  async function handleEditSave() {
+    if (!editing) return;
+    setSaving(true);
+    const { data, error } = await createClient().from("log_presensi")
+      .update({ status: editStatus, keterangan: editKet.trim() || null }).eq("id", editing.key).select("id");
+    setSaving(false);
+    if (error) return showToast("error", `Gagal mengubah: ${error.message}`);
+    if (!data?.length) return showToast("error", "Tidak ada yang berubah. Cek izin (RLS) tabel log_presensi.");
+    setEditing(null);
+    showToast("success", "Presensi diperbarui.");
+    loadData(selectedSesi);
+  }
+
+  async function handleEditDelete() {
+    if (!editing) return;
+    setSaving(true);
+    const { data, error } = await createClient().from("log_presensi").delete().eq("id", editing.key).select("id");
+    setSaving(false);
+    if (error) return showToast("error", `Gagal menghapus: ${error.message}`);
+    if (!data?.length) return showToast("error", "Tidak ada yang terhapus. Cek izin (RLS) tabel log_presensi.");
+    setEditing(null);
+    showToast("success", "Catatan dihapus. Anggota kembali ke belum absen.");
+    loadData(selectedSesi);
+  }
+
+  async function handleTutup(id: string) {
+    await createClient().from("sesi_presensi").update({ is_active: false }).eq("id", id);
     showToast("success", "Sesi presensi ditutup.");
-    loadData();
+    loadData(selectedSesi);
   }
 
-  async function handleHapusSesi() {
-    if (!deletingSesi) return;
-
+  async function handleHapus() {
+    if (!deleting) return;
     setIsDeleting(true);
-    const supabase = createClient();
-    const deletedId = deletingSesi.id;
-
-    const { error: logError } = await supabase
-      .from("log_presensi")
-      .delete()
-      .eq("sesi_id", deletedId);
-
-    if (logError) {
-      showToast("error", `Gagal menghapus log presensi: ${logError.message}`);
-      setIsDeleting(false);
-      return;
-    }
-
-    const { error: sesiError } = await supabase
-      .from("sesi_presensi")
-      .delete()
-      .eq("id", deletedId);
-
-    if (sesiError) {
-      showToast("error", `Gagal menghapus rapat: ${sesiError.message}`);
-      setIsDeleting(false);
-      return;
-    }
-
-    if (selectedSesiFilterRef.current === deletedId) {
-      selectedSesiFilterRef.current = "";
-      setSelectedSesiFilter("");
-      setLogSesiList([]);
-    }
-
-    setIsDeleting(false);
-    setDeletingSesi(null);
-
-    showToast("success", "Rapat dan seluruh data kehadirannya berhasil dihapus.");
-    await loadData();
+    const sb = createClient();
+    const id = deleting.id;
+    const { error: e1 } = await sb.from("log_presensi").delete().eq("sesi_id", id);
+    if (e1) { showToast("error", `Gagal menghapus log presensi: ${e1.message}`); return setIsDeleting(false); }
+    const { error: e2 } = await sb.from("sesi_presensi").delete().eq("id", id);
+    if (e2) { showToast("error", `Gagal menghapus rapat: ${e2.message}`); return setIsDeleting(false); }
+    const nextSelectedId = selectedSesi === id ? "" : selectedSesi;
+    if (selectedSesi === id) { setSelectedSesi(""); setLogSesiList([]); }
+    setIsDeleting(false); setDeleting(null);
+    showToast("success", "Rapat dan seluruh data kehadirannya dihapus.");
+    await loadData(nextSelectedId);
   }
 
-  const formatTimeRemaining = (totalSeconds: number) => {
-    if (totalSeconds <= 0) return "Waktu Habis";
-    const minutes = Math.floor(totalSeconds / 60);
-    const seconds = totalSeconds % 60;
-    return `${minutes}m ${seconds < 10 ? "0" : ""}${seconds}s`;
-  };
+  /* ---------- Turunan data ---------- */
+  const allRows: Row[] = (() => {
+    const ids = new Set(logSesiList.map((l) => l.anggota_id));
+    const logs = logSesiList.map((l): Row => {
+      const m = l.anggota || anggotaMap.get(l.anggota_id);
+      return { key: l.id, anggotaId: l.anggota_id, nama: m?.nama ?? "–", bidang: m?.bidang ?? "–", status: l.status, waktu: l.waktu_absen || l.created_at, ket: l.keterangan };
+    });
+    const missing = anggotaList.filter((a) => !ids.has(a.id)).map((a): Row => ({ key: a.id, anggotaId: a.id, nama: a.nama, bidang: a.bidang, status: "belum" }));
+    return [...logs, ...missing];
+  })();
 
-  const formatWaktuRealtime = (isoString?: string) => {
-    if (!isoString) return "-";
-    const date = new Date(isoString);
-    if (isNaN(date.getTime())) return "-";
-    return (
-      date.toLocaleTimeString("id-ID", {
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      }) + " WIB"
-    );
-  };
+  const counts = { hadir: 0, izin: 0, sakit: 0, belum: 0 };
+  allRows.forEach((r) => { counts[r.status] += 1; });
 
-  const getStatusBadgeClass = (status: LogDetail["status"]) => {
-    if (status === "hadir") return "bg-emerald-100 text-emerald-900 border-emerald-200";
-    if (status === "izin") return "bg-sky-100 text-sky-900 border-sky-200";
-    return "bg-amber-100 text-amber-900 border-amber-200";
-  };
+  const q = search.trim().toLowerCase();
+  const rows = allRows.filter((r) => (statusFilter === "semua" || r.status === statusFilter) && (!q || r.nama.toLowerCase().includes(q) || r.bidang.toLowerCase().includes(q)));
 
-  const filteredRekapList = rekapList.filter(
-    (r) =>
-      r.nama.toLowerCase().includes(searchKeseluruhan.toLowerCase()) ||
-      r.bidang.toLowerCase().includes(searchKeseluruhan.toLowerCase())
-  );
+  const totalSesi = Math.max(sesiList.length, 1);
+  const pct = (r: RekapRow) => Math.min(100, Math.round((r.total_hadir / totalSesi) * 100));
+  const rekapRows = rekapList
+    .filter((r) => !q || r.nama.toLowerCase().includes(q) || r.bidang.toLowerCase().includes(q))
+    .sort((a, b) => sortRekap === "nama" ? a.nama.localeCompare(b.nama) : sortRekap === "terbanyak" ? b.total_hadir - a.total_hadir || a.nama.localeCompare(b.nama) : a.total_hadir - b.total_hadir || a.nama.localeCompare(b.nama));
 
-  const filteredLogSesiList = logSesiList.filter((l) => {
-    if (statusFilter !== "semua" && l.status !== statusFilter) return false;
-    const member = l.anggota || anggotaMap.get(l.anggota_id);
-    const nama = member?.nama || "";
-    const bidang = member?.bidang || "";
-    const keyword = searchPerSesi.toLowerCase();
+  const activeSesi = sesiList.find((s) => s.is_active);
+  const currentSesi = sesiList.find((s) => s.id === selectedSesi);
+  const sudahAbsen = counts.hadir + counts.izin + counts.sakit;
+  const activeIsSelected = !!activeSesi && activeSesi.id === selectedSesi;
 
-    return (
-      nama.toLowerCase().includes(keyword) ||
-      bidang.toLowerCase().includes(keyword) ||
-      l.status.toLowerCase().includes(keyword)
-    );
-  });
-
-  const handleExportPDF = () => {
-    const docTitle = "rekapitulasi data kehadiran seluruh anggota PR. IPM SMKM2 Cileungsi";
-    const printWindow = window.open("", "_blank");
-    if (!printWindow) return;
-
-    let tableHtml = "";
-
-    if (rekapSubTab === "keseluruhan") {
-      tableHtml = `
-        <div style="text-align: center; margin-bottom: 20px;">
-          <h2 style="margin: 0; font-size: 18px; text-transform: uppercase;">Rekapitulasi Akumulasi Kehadiran Anggota</h2>
-          <p style="margin: 4px 0 0 0; font-size: 13px; font-weight: bold; color: #047857;">PR IPM SMK Muhammadiyah 2 Cileungsi</p>
-        </div>
-        <table>
-          <thead>
-            <tr>
-              <th style="width: 40px; text-align: center;">No</th>
-              <th>Nama Anggota</th>
-              <th>Bidang</th>
-              <th style="text-align: center;">Hadir</th>
-              <th style="text-align: center;">Izin</th>
-              <th style="text-align: center;">Sakit</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${filteredRekapList
-              .map(
-                (r, idx) => `
-              <tr>
-                <td style="text-align: center;">${idx + 1}</td>
-                <td><strong>${r.nama}</strong></td>
-                <td>${r.bidang}</td>
-                <td style="text-align: center; color: #059669; font-weight: bold;">${r.total_hadir}</td>
-                <td style="text-align: center; color: #1d4ed8; font-weight: bold;">${r.total_izin}</td>
-                <td style="text-align: center; color: #b45309; font-weight: bold;">${r.total_sakit}</td>
-              </tr>
-            `
-              )
-              .join("")}
-          </tbody>
-        </table>
-      `;
-    } else {
-      const sesiSelected = sesiList.find((s) => s.id === selectedSesiFilter);
-      const namaSesi = sesiSelected ? sesiSelected.nama_kegiatan : "Sesi Rapat";
-      tableHtml = `
-        <div style="text-align: center; margin-bottom: 20px;">
-          <h2 style="margin: 0; font-size: 18px; text-transform: uppercase;">Rekapitulasi Presensi Rapat</h2>
-          <h3 style="margin: 4px 0; font-size: 15px; color: #047857;">"${namaSesi}"</h3>
-          <p style="margin: 0; font-size: 12px; font-weight: bold; color: #475569;">PR IPM SMK Muhammadiyah 2 Cileungsi</p>
-        </div>
-        <table>
-          <thead>
-            <tr>
-              <th style="width: 40px; text-align: center;">No</th>
-              <th>Nama Anggota</th>
-              <th>Bidang</th>
-              <th style="text-align: center;">Status</th>
-              <th>Keterangan / Alasan</th>
-              <th style="text-align: right;">Waktu Absen</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${filteredLogSesiList
-              .map((l, idx) => {
-                const member = l.anggota || anggotaMap.get(l.anggota_id);
-                const nama = member?.nama || "-";
-                const bidang = member?.bidang || "-";
-                const waktu = formatWaktuRealtime(l.waktu_absen || l.created_at);
-                return `
-                <tr>
-                  <td style="text-align: center;">${idx + 1}</td>
-                  <td><strong>${nama}</strong></td>
-                  <td>${bidang}</td>
-                  <td style="text-align: center; font-weight: bold; text-transform: uppercase;">${l.status}</td>
-                  <td>${l.keterangan || "-"}</td>
-                  <td style="text-align: right; font-family: monospace;">${waktu}</td>
-                </tr>
-              `;
-              })
-              .join("")}
-          </tbody>
-        </table>
-      `;
+  /* ---------- Unduh & bagikan ---------- */
+  function exportData() {
+    const tgl = new Date().toISOString().slice(0, 10);
+    if (subTab === "keseluruhan") {
+      const body = rekapRows.map((r, i) => [i + 1, r.nama, r.bidang, r.total_hadir, r.total_izin, r.total_sakit, `${pct(r)}%`]);
+      const wa = [`*Rekap kehadiran keseluruhan*`, `PR IPM SMK Muhammadiyah 2 Cileungsi`, `Dari ${sesiList.length} rapat`, "", ...rekapRows.map((r, i) => `${i + 1}. ${r.nama}: hadir ${r.total_hadir} (${pct(r)}%), izin ${r.total_izin}, sakit ${r.total_sakit}`)].join("\n");
+      return { title: "Rekap kehadiran keseluruhan", file: `rekap-keseluruhan-${tgl}`, head: ["No", "Nama", "Bidang", "Hadir", "Izin", "Sakit", "Persentase hadir"], body, wa };
     }
+    const nama = currentSesi?.nama_kegiatan ?? "Rapat";
+    const body = allRows.map((r, i) => [i + 1, r.nama, r.bidang, STATUS[r.status].label, r.ket ?? "", r.waktu ? fmtTime(r.waktu) : ""]);
+    const lines = [`*Rekap presensi: ${nama}*`, "PR IPM SMK Muhammadiyah 2 Cileungsi", `Hadir ${counts.hadir}, izin ${counts.izin}, sakit ${counts.sakit}, belum absen ${counts.belum}`];
+    (["hadir", "izin", "sakit", "belum"] as const).forEach((st) => {
+      const list = allRows.filter((r) => r.status === st);
+      if (list.length) lines.push("", `*${STATUS[st].label} (${list.length})*`, ...list.map((r, i) => `${i + 1}. ${r.nama}${st !== "hadir" && st !== "belum" && r.ket && !r.ket.startsWith("Input Manual") ? ` (${r.ket})` : ""}`));
+    });
+    return { title: `Rekap presensi: ${nama}`, file: `presensi-${nama.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}-${tgl}`, head: ["No", "Nama", "Bidang", "Status", "Keterangan", "Waktu absen"], body, wa: lines.join("\n") };
+  }
 
-    printWindow.document.write(`
-      <!DOCTYPE html>
-      <html>
-        <head>
-          <title>${docTitle}</title>
-          <style>
-            body { font-family: 'Segoe UI', Arial, sans-serif; padding: 20px; color: #0f172a; }
-            table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 15px; }
-            th, td { border: 1px solid #cbd5e1; padding: 8px 10px; text-align: left; }
-            th { background-color: #f1f5f9; font-weight: bold; color: #334155; text-transform: uppercase; font-size: 10px; }
-            tr:nth-child(even) { background-color: #f8fafc; }
-            @page { size: auto; margin: 15mm; }
-          </style>
-        </head>
-        <body>
-          ${tableHtml}
-          <script>
-            window.onload = function() {
-              window.print();
-              setTimeout(function() { window.close(); }, 500);
-            };
-          </script>
-        </body>
-      </html>
-    `);
-    printWindow.document.close();
-  };
+  const closeMenu = () => setMenuOpen(false);
+  async function copyWa() {
+    closeMenu();
+    try { await navigator.clipboard.writeText(exportData().wa); showToast("success", "Rekap disalin. Tinggal tempel di WhatsApp."); }
+    catch { showToast("error", "Gagal menyalin. Coba unduh CSV."); }
+  }
+  async function shareWa() {
+    closeMenu();
+    const d = exportData();
+    try { await navigator.share({ title: d.title, text: d.wa }); } catch { /* dibatalkan */ }
+  }
+  function exportCsv() {
+    closeMenu();
+    const d = exportData();
+    download(`${d.file}.csv`, [d.head, ...d.body].map((r) => r.map(csvCell).join(",")).join("\r\n"), "text/csv;charset=utf-8");
+    showToast("success", "File CSV diunduh. Buka dengan Excel atau Google Sheets.");
+  }
+  function printPdf() {
+    closeMenu();
+    const d = exportData();
+    const w = window.open("", "_blank");
+    if (!w) return showToast("error", "Pop-up diblokir. Pakai Salin untuk WhatsApp atau Unduh CSV.");
+    const th = d.head.map((h) => `<th>${esc(h)}</th>`).join("");
+    const tr = d.body.map((r) => `<tr>${r.map((c) => `<td>${esc(String(c))}</td>`).join("")}</tr>`).join("");
+    w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(d.title)}</title><style>body{font-family:Arial,sans-serif;padding:20px;color:#0f172a}h2{margin:0}p{margin:4px 0 16px;color:#475569;font-size:13px}table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #cbd5e1;padding:7px 9px;text-align:left}th{background:#f1f5f9}tr:nth-child(even){background:#f8fafc}@page{margin:15mm}</style></head><body><h2>${esc(d.title)}</h2><p>PR IPM SMK Muhammadiyah 2 Cileungsi</p><table><thead><tr>${th}</tr></thead><tbody>${tr}</tbody></table><script>window.onload=function(){window.print()}</script></body></html>`);
+    w.document.close();
+  }
 
-  const idAnggotaSudahAbsen = new Set(logSesiList.map((l) => l.anggota_id));
-  const anggotaBelumAbsen = anggotaList
-    .filter((a) => !idAnggotaSudahAbsen.has(a.id))
-    .filter(
-      (a) =>
-        a.nama.toLowerCase().includes(searchPerSesi.toLowerCase()) ||
-        a.bidang.toLowerCase().includes(searchPerSesi.toLowerCase())
-    );
-
-  const countHadir = logSesiList.filter((l) => l.status === "hadir").length;
-  const countIzinSakit = logSesiList.filter((l) => l.status !== "hadir").length;
-  const totalBelumAbsenRaw = anggotaList.filter((a) => !idAnggotaSudahAbsen.has(a.id)).length;
-
-  const activePromptSesi = sesiList.find((s) => s.id === activePromptSesiId);
-
+  /* ---------- Render ---------- */
   if (!authChecked) {
     return (
-      <main className="min-h-screen bg-[#F6F7F5] flex items-center justify-center px-4">
-        <div className="flex items-center gap-2.5 text-xs font-bold text-slate-700">
-          <Loader2 size={18} className="animate-spin motion-reduce:animate-none text-emerald-700" />
-          <span>Memverifikasi akses pengurus...</span>
+      <main className="min-h-svh bg-surface-muted px-4 pt-24" aria-busy="true">
+        <div className="mx-auto max-w-6xl animate-pulse space-y-4 motion-reduce:animate-none">
+          <div className="h-9 w-56 rounded-lg bg-slate-200" />
+          <div className="h-40 rounded-2xl bg-slate-200" />
+          <div className="h-72 rounded-2xl bg-slate-200" />
         </div>
+        <span className="sr-only">Memverifikasi akses pengurus…</span>
       </main>
     );
   }
 
+  const tabs = [
+    { id: "rekap" as const, label: "Rekap", icon: ClipboardList },
+    { id: "sesi" as const, label: "Sesi rapat", icon: Radio },
+    { id: "manual" as const, label: "Input susulan", icon: UserPlus },
+  ];
+
   return (
-    <main className="min-h-screen bg-[#F6F7F5] text-slate-900 pt-6 sm:pt-12 pb-20 px-3.5 sm:px-6 lg:px-8 font-sans relative">
-      {deletingSesi && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="modal-hapus-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
-        >
-          <div className="w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-xl border border-slate-200 space-y-5">
-            <div className="flex items-center gap-3 text-rose-700">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-rose-50 border border-rose-200">
-                <Trash2 size={20} />
-              </div>
-              <div>
-                <h2 id="modal-hapus-title" className="text-base font-extrabold text-slate-900">
-                  Hapus Sesi Rapat
-                </h2>
-                <p className="text-xs text-rose-700 font-semibold">
-                  Data yang dihapus tidak bisa dikembalikan.
-                </p>
-              </div>
-            </div>
-
-            <p className="text-xs text-slate-700 leading-relaxed bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-              Menghapus rapat <strong className="text-slate-900">&quot;{deletingSesi.nama_kegiatan}&quot;</strong> akan menghapus seluruh catatan kehadiran anggota di sesi tersebut.
-            </p>
-
-            <div className="grid grid-cols-2 gap-2.5 pt-1">
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={() => setDeletingSesi(null)}
-                className="min-h-11 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 py-2.5 text-xs font-bold text-slate-800 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={handleHapusSesi}
-                className="min-h-11 rounded-lg bg-rose-700 hover:bg-rose-800 py-2.5 text-xs font-bold text-white transition cursor-pointer inline-flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-700"
-              >
-                {isDeleting ? (
-                  <Loader2 size={15} className="animate-spin motion-reduce:animate-none" />
-                ) : (
-                  "Ya, Hapus Rapat"
-                )}
-              </button>
-            </div>
-          </div>
+    <main className="min-h-svh overflow-x-clip bg-surface-muted px-4 pb-24 pt-24 text-ink-primary sm:px-6">
+      {/* Layar penuh untuk proyektor */}
+      {projector && activeSesi && (
+        <div role="dialog" aria-modal="true" aria-label="Kode presensi layar penuh" className="fixed inset-0 z-60 flex flex-col items-center justify-center gap-5 bg-ipm-blue p-6 text-center text-white">
+          <button type="button" onClick={() => setProjector(false)} aria-label="Tutup layar penuh" className={`absolute right-4 top-4 flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg bg-white/10 hover:bg-white/20 ${FOCUS}`}><X size={20} /></button>
+          <p className="max-w-3xl text-lg text-slate-300 sm:text-2xl">{activeSesi.nama_kegiatan}</p>
+          <p className="font-mono text-[clamp(3.5rem,19vw,13rem)] font-black leading-none tracking-[0.12em] tabular-nums">{activeSesi.kode_akses}</p>
+          <p className="text-slate-300 sm:text-lg">Masukkan kode ini di halaman presensi</p>
+          <p className="text-3xl font-bold tabular-nums sm:text-5xl">{fmtSisa(sisaOf(activeSesi))}</p>
+          {activeIsSelected && <p className="text-slate-300 sm:text-lg">{sudahAbsen} dari {anggotaList.length} anggota sudah absen</p>}
         </div>
       )}
 
-      {showExtendModal && activePromptSesi && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="modal-extend-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
-        >
-          <div className="w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-xl border border-slate-200 space-y-5">
-            <div className="flex items-center gap-3 text-amber-700">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-50 border border-amber-200">
-                <AlertTriangle size={20} />
-              </div>
-              <div>
-                <h2 id="modal-extend-title" className="text-base font-extrabold text-slate-900">
-                  Waktu Sesi Hampir Habis
-                </h2>
-                <p className="text-xs text-slate-600 font-medium">
-                  Sisa waktu kurang dari 1 menit.
-                </p>
-              </div>
-            </div>
-
-            <p className="text-xs text-slate-700 leading-relaxed bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-              Sesi <strong className="text-slate-900">&quot;{activePromptSesi.nama_kegiatan}&quot;</strong> segera ditutup. Tambah durasi sekarang?
-            </p>
-
-            <div className="space-y-1.5">
-              <label htmlFor="input-tambah-menit" className="block text-xs font-bold text-slate-800">
-                Tambah Durasi (Menit)
-              </label>
-              <input
-                id="input-tambah-menit"
-                type="number"
-                min={1}
-                max={120}
-                value={tambahanMenit}
-                onChange={(e) => setTambahanMenit(parseInt(e.target.value) || 1)}
-                className="w-full min-h-11 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-900 outline-none focus-visible:border-emerald-700 focus-visible:ring-2 focus-visible:ring-emerald-700/20"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={handleTolakPerpanjang}
-                className="min-h-11 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 py-2.5 text-xs font-bold text-slate-800 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
-              >
-                Biarkan Tutup
-              </button>
-              <button
-                type="button"
-                onClick={handlePerpanjangSesi}
-                className="min-h-11 rounded-lg bg-emerald-700 hover:bg-emerald-800 py-2.5 text-xs font-bold text-white transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
-              >
-                Tambah Waktu
-              </button>
+      {deleting && (
+        <Modal labelId="m-hapus">
+          <div className="flex items-center gap-3">
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-700"><Trash2 size={20} /></span>
+            <div>
+              <h2 id="m-hapus" className="text-base font-bold">Hapus sesi rapat?</h2>
+              <p className="text-sm text-rose-700">Data yang dihapus tidak bisa dikembalikan.</p>
             </div>
           </div>
-        </div>
-      )}
-
-      {realtimePopup.show && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed top-4 left-1/2 -translate-x-1/2 z-50 w-full max-w-md px-3.5"
-        >
-          <div className="rounded-xl bg-slate-900 text-white p-3.5 sm:p-4 shadow-lg border border-slate-700 flex items-start justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-700 text-white">
-                <BellRing size={18} />
-              </div>
-              <div className="space-y-0.5 min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
-                    Presensi Masuk
-                  </span>
-                  <span
-                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
-                      realtimePopup.status === "hadir"
-                        ? "bg-emerald-500/20 text-emerald-200"
-                        : "bg-amber-500/20 text-amber-200"
-                    }`}
-                  >
-                    {realtimePopup.status}
-                  </span>
-                </div>
-                <p className="text-xs font-extrabold text-white truncate">{realtimePopup.nama}</p>
-                <p className="text-[11px] text-slate-300 line-clamp-2">{realtimePopup.keterangan}</p>
-              </div>
-            </div>
-            <button
-              type="button"
-              aria-label="Tutup popup presensi masuk"
-              onClick={() => setRealtimePopup((prev) => ({ ...prev, show: false }))}
-              className="min-h-10 min-w-10 shrink-0 inline-flex items-center justify-center text-slate-300 hover:text-white transition rounded-lg cursor-pointer"
-            >
-              <X size={16} />
+          <p className="rounded-xl bg-slate-50 p-3.5 text-sm leading-relaxed text-slate-700">
+            Rapat <strong className="text-ink-primary">&quot;{deleting.nama_kegiatan}&quot;</strong> dan seluruh catatan kehadirannya akan dihapus.
+          </p>
+          <div className="grid grid-cols-2 gap-2.5">
+            <button type="button" disabled={isDeleting} onClick={() => setDeleting(null)} className={BTN_LINE}>Batal</button>
+            <button type="button" disabled={isDeleting} onClick={handleHapus} className={`${BTN} bg-rose-700 text-white hover:bg-rose-800`}>
+              {isDeleting ? <Loader2 size={16} className="animate-spin motion-reduce:animate-none" /> : "Ya, hapus"}
             </button>
           </div>
-        </div>
+        </Modal>
       )}
 
-      {toast.show && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed top-4 left-1/2 -translate-x-1/2 z-40 w-full max-w-md px-3.5"
-        >
-          <div
-            className={`flex items-center gap-3 rounded-xl px-4 py-3 shadow-md border text-xs sm:text-sm font-semibold ${
-              toast.type === "success"
-                ? "bg-emerald-50 border-emerald-200 text-emerald-950"
-                : "bg-rose-50 border-rose-200 text-rose-950"
-            }`}
-          >
-            {toast.type === "success" ? (
-              <CheckCircle2 size={18} className="text-emerald-700 shrink-0" />
-            ) : (
-              <AlertCircle size={18} className="text-rose-700 shrink-0" />
-            )}
-            <span className="flex-1 leading-snug">{toast.message}</span>
-            <button
-              type="button"
-              aria-label="Tutup notifikasi"
-              onClick={() => setToast((prev) => ({ ...prev, show: false }))}
-              className="min-h-10 min-w-10 shrink-0 inline-flex items-center justify-center rounded-lg hover:bg-black/5 transition cursor-pointer"
-            >
-              <X size={15} />
-            </button>
+      {promptSesi && (
+        <Modal labelId="m-extend">
+          <div className="flex items-center gap-3">
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-700"><AlertTriangle size={20} /></span>
+            <div>
+              <h2 id="m-extend" className="text-base font-bold">{manualPromptId ? "Tambah waktu sesi" : "Waktu sesi hampir habis"}</h2>
+              <p className="text-sm text-ink-secondary">Sisa waktu: {fmtSisa(sisaOf(promptSesi))}</p>
+            </div>
           </div>
-        </div>
+          <p className="rounded-xl bg-slate-50 p-3.5 text-sm leading-relaxed text-slate-700">
+            Sesi <strong className="text-ink-primary">&quot;{promptSesi.nama_kegiatan}&quot;</strong> {manualPromptId ? "" : "segera ditutup. "}Tambah durasi sekarang?
+          </p>
+          <Field id="tambah-menit" label="Tambah durasi (menit)">
+            <div className="mb-2 flex gap-2">
+              {[5, 10, 15].map((m) => (
+                <button key={m} type="button" onClick={() => setTambah(m)} aria-pressed={tambah === m}
+                  className={`min-h-10 flex-1 cursor-pointer rounded-lg border text-sm font-semibold ${FOCUS} ${tambah === m ? "border-ipm-blue bg-ipm-blue/10 text-ipm-blue" : "border-slate-300 text-slate-700 hover:bg-slate-50"}`}>+{m}</button>
+              ))}
+            </div>
+            <input id="tambah-menit" type="number" min={1} max={120} value={tambah} onChange={(e) => setTambah(parseInt(e.target.value) || 1)} className={INPUT} />
+          </Field>
+          <div className="grid grid-cols-2 gap-2.5">
+            <button type="button" onClick={handleTolak} className={BTN_LINE}>{manualPromptId ? "Batal" : "Biarkan tutup"}</button>
+            <button type="button" onClick={handlePerpanjang} className={BTN_PRIMARY}>Tambah waktu</button>
+          </div>
+        </Modal>
       )}
 
-      <div className="mx-auto max-w-7xl space-y-5 sm:space-y-6">
-        <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-4 sm:pb-5">
+      {editing && (
+        <Modal labelId="m-edit">
+          <div className="flex items-center gap-3">
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-ipm-blue/10 text-ipm-blue"><Pencil size={20} /></span>
+            <div className="min-w-0">
+              <h2 id="m-edit" className="text-base font-bold">Ubah presensi</h2>
+              <p className="truncate text-sm text-ink-secondary">{editing.nama}, {editing.bidang}</p>
+            </div>
+          </div>
           <div>
-            <Link
-              href="/admin"
-              className="inline-flex items-center gap-2 min-h-11 text-xs font-bold text-slate-700 hover:text-emerald-800 transition rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
-            >
-              <ArrowLeft size={16} />
-              <span>Dashboard Admin</span>
-            </Link>
-            <div className="flex flex-wrap items-center gap-2.5 mt-0.5">
-              <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-                Manajemen Presensi
-              </h1>
-
-              {unreadCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setUnreadCount(0)}
-                  className="min-h-9 inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1 text-xs font-bold text-white hover:bg-emerald-800 transition cursor-pointer"
-                >
-                  <Bell size={13} />
-                  <span>+{unreadCount} Baru</span>
-                  <Check size={12} />
-                </button>
-              )}
-            </div>
+            <p className="mb-1.5 text-sm font-medium text-slate-800">Status kehadiran</p>
+            <Segmented value={editStatus} onChange={setEditStatus} label="Status kehadiran" options={(["hadir", "izin", "sakit"] as const).map((v) => ({ v, label: STATUS[v].label }))} />
           </div>
+          <Field id="edit-ket" label="Keterangan (opsional)">
+            <input id="edit-ket" value={editKet} onChange={(e) => setEditKet(e.target.value)} placeholder="Contoh: izin acara keluarga" className={INPUT} />
+          </Field>
+          <div className="space-y-2.5">
+            <button type="button" disabled={saving} onClick={handleEditSave} className={`${BTN_PRIMARY} w-full`}>
+              {saving ? <Loader2 size={16} className="animate-spin motion-reduce:animate-none" /> : "Simpan perubahan"}
+            </button>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button type="button" disabled={saving} onClick={() => setEditing(null)} className={BTN_LINE}>Batal</button>
+              <button type="button" disabled={saving} onClick={handleEditDelete} className={`${BTN} border border-rose-200 text-rose-700 hover:bg-rose-50`}>Hapus catatan</button>
+            </div>
+            <p className="text-xs text-slate-500">Hapus catatan mengembalikan anggota ke “Belum absen”.</p>
+          </div>
+        </Modal>
+      )}
 
-          <nav
-            aria-label="Menu presensi admin"
-            className="grid grid-cols-3 w-full md:w-auto md:inline-flex rounded-xl border border-slate-200 bg-white p-1 gap-1"
-          >
-            <button
-              type="button"
-              onClick={() => setActiveTab("rekap")}
-              className={`min-h-11 px-2.5 sm:px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 ${
-                activeTab === "rekap" ? "bg-emerald-700 text-white" : "text-slate-700 hover:bg-slate-50"
-              }`}
-            >
-              Rekapitulasi
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab("sesi")}
-              className={`min-h-11 px-2.5 sm:px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 ${
-                activeTab === "sesi" ? "bg-emerald-700 text-white" : "text-slate-700 hover:bg-slate-50"
-              }`}
-            >
-              Sesi Rapat
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab("manual")}
-              className={`min-h-11 px-2.5 sm:px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 ${
-                activeTab === "manual" ? "bg-emerald-700 text-white" : "text-slate-700 hover:bg-slate-50"
-              }`}
-            >
-              Input Susulan
-            </button>
-          </nav>
+      {toast && (
+        <div role="status" aria-live="polite" className="fixed inset-x-0 top-4 z-50 mx-auto w-full max-w-md px-4">
+          <div className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-sm shadow-lg ${
+            toast.type === "success" ? "border-ipm-green/30 bg-ipm-green/10 text-ink-primary"
+            : toast.type === "error" ? "border-rose-200 bg-rose-50 text-rose-950"
+            : "border-white/10 bg-surface-dark text-white"}`}>
+            {toast.type === "success" && <CheckCircle2 size={18} className="mt-0.5 shrink-0 text-[#00843f]" />}
+            {toast.type === "error" && <AlertCircle size={18} className="mt-0.5 shrink-0 text-rose-700" />}
+            {toast.type === "masuk" && <BellRing size={18} className="mt-0.5 shrink-0 text-ipm-green" />}
+            <div className="min-w-0 flex-1">
+              {toast.type === "masuk" && <p className="text-xs text-slate-300">Presensi masuk</p>}
+              <p className="wrap-break-word font-semibold leading-snug">{toast.message}</p>
+              {toast.sub && <p className="mt-0.5 line-clamp-2 text-xs text-slate-300">{toast.sub}</p>}
+            </div>
+            <button type="button" aria-label="Tutup notifikasi" onClick={() => setToast(null)} className={`-mr-1 -mt-1 flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg hover:bg-black/10 ${FOCUS}`}><X size={15} /></button>
+          </div>
+        </div>
+      )}
+
+      <div className="mx-auto max-w-6xl space-y-5">
+        {/* Header */}
+        <header>
+          <Link href="/admin" className={`inline-flex min-h-10 items-center gap-2 rounded-lg text-sm font-medium text-ink-secondary hover:text-ipm-blue ${FOCUS}`}>
+            <ArrowLeft size={16} aria-hidden="true" /> Dashboard admin
+          </Link>
+          <div className="mt-1 flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Presensi</h1>
+              <p className="mt-1 text-sm text-ink-secondary">Buka sesi rapat, pantau siapa yang hadir, lalu bagikan rekapnya.</p>
+            </div>
+            {unread > 0 && (
+              <button type="button" onClick={() => setUnread(0)} className={`inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-full bg-ipm-green px-4 text-sm font-semibold text-white hover:bg-ipm-green/90 ${FOCUS}`}>
+                <span className="h-2 w-2 rounded-full bg-white" aria-hidden="true" /> {unread} presensi baru. Tandai dibaca
+              </button>
+            )}
+          </div>
         </header>
 
-        {activeTab === "rekap" && (
-          <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 space-y-5 sm:space-y-6">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 pb-4">
-              <div>
-                <h2 className="text-base font-extrabold text-slate-900">
-                  Rekapitulasi Kehadiran
-                </h2>
-                <p className="text-xs text-slate-600 mt-0.5">
-                  Pantau kehadiran kader per kegiatan maupun akumulasi keseluruhan.
-                </p>
+        {/* Sesi aktif */}
+        {activeSesi && (() => {
+          const sisa = sisaOf(activeSesi);
+          const total = Math.max(1, (new Date(activeSesi.waktu_tutup).getTime() - new Date(activeSesi.waktu_buka).getTime()) / 1000);
+          const urgent = sisa <= 60;
+          return (
+            <section aria-label="Sesi aktif" className="relative overflow-hidden rounded-2xl bg-linear-to-br from-ipm-blue via-ipm-blue to-ipm-green/75 text-white shadow-lg shadow-ipm-blue/25">
+              <div aria-hidden="true" className="pointer-events-none absolute inset-0 opacity-[0.07] bg-[radial-gradient(#fff_1px,transparent_1px)] bg-size-[18px_18px]" />
+              <div className="relative grid gap-5 p-5 sm:p-6 lg:grid-cols-[1fr_auto] lg:items-center">
+                <div className="min-w-0">
+                  <p className="flex items-center gap-2 text-sm text-slate-300">
+                    <span className="relative flex h-2 w-2"><span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-ipm-yellow opacity-60 motion-reduce:animate-none" /><span className="relative h-2 w-2 rounded-full bg-ipm-yellow" /></span>
+                    Sesi berlangsung
+                  </p>
+                  <h2 className="mt-1 wrap-break-word text-xl font-bold sm:text-2xl">{activeSesi.nama_kegiatan}</h2>
+                  <div className="mt-3"><LokasiBar s={activeSesi} dark busy={marking === activeSesi.id} onMark={() => tandaiLokasi(activeSesi)} /></div>
+                  <div className="mt-4 flex flex-wrap items-center gap-3">
+                    <div className="flex items-center gap-2 rounded-xl bg-white/10 py-1.5 pl-3.5 pr-1.5">
+                      <KeyRound size={18} className="text-ipm-yellow" aria-hidden="true" />
+                      <span className="font-mono text-2xl font-bold tabular-nums tracking-[0.18em] sm:text-3xl">{activeSesi.kode_akses}</span>
+                      <button type="button" aria-label="Salin kode akses" onClick={() => { navigator.clipboard.writeText(activeSesi.kode_akses).then(() => showToast("success", "Kode akses disalin.")).catch(() => showToast("error", "Gagal menyalin kode.")); }} className={`flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg hover:bg-white/15 ${FOCUS}`}><Copy size={16} /></button>
+                    </div>
+                    <button type="button" onClick={() => setProjector(true)} className={`${BTN} border border-white/25 text-white hover:bg-white/10`}><Maximize2 size={16} aria-hidden="true" /> Tampilkan di layar</button>
+                  </div>
+                </div>
+
+                <div className="lg:w-72">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="flex items-center gap-1.5 text-sm text-slate-300"><Timer size={15} aria-hidden="true" /> Sisa waktu</span>
+                    <span className={`font-heading text-3xl font-extrabold tabular-nums ${urgent ? "text-rose-300" : ""}`}>{fmtSisa(sisa)}</span>
+                  </div>
+                  <div className="mt-2 h-2 overflow-hidden rounded-full bg-white/15" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round((sisa / total) * 100)} aria-label="Sisa waktu sesi">
+                    <div className={`h-full rounded-full transition-[width] duration-1000 ease-linear ${urgent ? "bg-rose-400" : "bg-ipm-yellow"}`} style={{ width: `${(sisa / total) * 100}%` }} />
+                  </div>
+                  <p className="mt-3 flex items-center gap-1.5 text-sm text-slate-300">
+                    <Users size={15} aria-hidden="true" />
+                    {activeIsSelected ? <span><strong className="text-white">{sudahAbsen}</strong> dari {anggotaList.length} anggota sudah absen</span> : <button type="button" onClick={() => { pickSesi(activeSesi.id); setActiveTab("rekap"); setSubTab("per_sesi"); }} className="cursor-pointer underline underline-offset-2 hover:text-white">Lihat siapa yang sudah absen</button>}
+                  </p>
+                  <div className="mt-4 grid grid-cols-2 gap-2">
+                    <button type="button" onClick={() => setManualPromptId(activeSesi.id)} className={`${BTN} bg-white/10 text-white hover:bg-white/20`}><Hourglass size={15} aria-hidden="true" /> Tambah waktu</button>
+                    <button type="button" onClick={() => handleTutup(activeSesi.id)} className={`${BTN} bg-white text-ipm-blue hover:bg-ipm-yellow`}>Tutup sesi</button>
+                  </div>
+                </div>
               </div>
+            </section>
+          );
+        })()}
 
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-                <div className="grid grid-cols-2 sm:inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200 gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setRekapSubTab("per_sesi")}
-                    className={`min-h-10 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                      rekapSubTab === "per_sesi"
-                        ? "bg-white text-emerald-800 shadow-2xs"
-                        : "text-slate-700"
-                    }`}
-                  >
-                    Per Acara Rapat
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRekapSubTab("keseluruhan")}
-                    className={`min-h-10 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                      rekapSubTab === "keseluruhan"
-                        ? "bg-white text-emerald-800 shadow-2xs"
-                        : "text-slate-700"
-                    }`}
-                  >
-                    Akumulasi Total
-                  </button>
-                </div>
+        {/* Tab */}
+        <nav aria-label="Menu presensi" className="grid grid-cols-3 gap-1 rounded-xl border border-border-subtle bg-white p-1 sm:inline-grid sm:w-auto">
+          {tabs.map(({ id, label, icon: Icon }) => (
+            <button key={id} type="button" onClick={() => setActiveTab(id)} aria-current={activeTab === id ? "page" : undefined}
+              className={`flex min-h-12 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg px-3 text-xs font-semibold transition-colors sm:flex-row sm:gap-2 sm:px-5 sm:text-sm ${FOCUS} ${activeTab === id ? "bg-ipm-blue text-white" : "text-ink-secondary hover:bg-slate-50"}`}>
+              <Icon size={17} aria-hidden="true" /> {label}
+            </button>
+          ))}
+        </nav>
 
-                <div className="grid grid-cols-2 sm:flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleExportPDF}
-                    className="min-h-11 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-700 text-white text-xs font-bold hover:bg-rose-800 transition cursor-pointer"
-                  >
-                    <FileText size={14} />
-                    <span>Ekspor PDF</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => window.print()}
-                    className="min-h-11 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 transition cursor-pointer"
-                  >
-                    <Printer size={14} />
-                    <span>Cetak</span>
-                  </button>
+        {/* ===== Rekap ===== */}
+        {activeTab === "rekap" && (
+          <section className={`${CARD} space-y-5 p-4 sm:p-6`}>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <Segmented value={subTab} onChange={(v) => { setSubTab(v); setSearch(""); }} label="Jenis rekap" options={[{ v: "per_sesi", label: "Per rapat" }, { v: "keseluruhan", label: "Keseluruhan" }]} />
+
+              <div className="relative">
+                <button type="button" onClick={() => setMenuOpen((o) => !o)} aria-expanded={menuOpen} aria-haspopup="true" className={BTN_PRIMARY}>
+                  <Download size={16} aria-hidden="true" /> Unduh & bagikan <ChevronDown size={15} aria-hidden="true" className={`transition-transform ${menuOpen ? "rotate-180" : ""}`} />
+                </button>
+                {menuOpen && (<>
+                <button type="button" aria-label="Tutup menu" tabIndex={-1} onClick={() => setMenuOpen(false)} className="fixed inset-0 z-10 cursor-default" />
+                <div className="absolute right-0 z-20 mt-2 w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-border-subtle bg-white p-1.5 shadow-xl">
+                  {[
+                    { icon: MessageCircle, t: "Salin untuk WhatsApp", d: "Teks siap tempel di grup", fn: copyWa, show: true },
+                    { icon: Share2, t: "Bagikan lewat aplikasi", d: "Kirim langsung dari HP", fn: shareWa, show: typeof navigator !== "undefined" && "share" in navigator },
+                    { icon: Download, t: "Unduh CSV", d: "Buka di Excel atau Google Sheets", fn: exportCsv, show: true },
+                    { icon: Printer, t: "Cetak atau simpan PDF", d: "Butuh pop-up diizinkan", fn: printPdf, show: true },
+                  ].filter((m) => m.show).map(({ icon: Icon, t, d, fn }) => (
+                    <button key={t} type="button" onClick={fn} className={`flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-left hover:bg-slate-50 ${FOCUS}`}>
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-ipm-blue/10 text-ipm-blue"><Icon size={17} aria-hidden="true" /></span>
+                      <span><span className="block text-sm font-semibold">{t}</span><span className="block text-xs text-slate-500">{d}</span></span>
+                    </button>
+                  ))}
                 </div>
+                </>)}
               </div>
             </div>
 
-            {rekapSubTab === "per_sesi" && (
-              <div className="space-y-5">
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-                    <span className="text-[11px] font-bold text-slate-600">Total Pengurus</span>
-                    <p className="text-xl font-extrabold text-slate-900 mt-0.5">{anggotaList.length}</p>
-                  </div>
-                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5">
-                    <span className="text-[11px] font-bold text-emerald-800">Hadir</span>
-                    <p className="text-xl font-extrabold text-emerald-900 mt-0.5">{countHadir}</p>
-                  </div>
-                  <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3.5">
-                    <span className="text-[11px] font-bold text-amber-800">Izin / Sakit</span>
-                    <p className="text-xl font-extrabold text-amber-900 mt-0.5">{countIzinSakit}</p>
-                  </div>
-                  <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-3.5">
-                    <span className="text-[11px] font-bold text-rose-800">Belum Absen</span>
-                    <p className="text-xl font-extrabold text-rose-900 mt-0.5">{totalBelumAbsenRaw}</p>
-                  </div>
+            {subTab === "per_sesi" ? (
+              sesiList.length === 0 && !loading ? (
+                <div className="rounded-xl border border-dashed border-slate-300 py-12 text-center">
+                  <p className="text-sm font-semibold">Belum ada sesi rapat</p>
+                  <p className="mt-1 text-sm text-ink-secondary">Buka sesi pertama untuk mulai mencatat kehadiran.</p>
+                  <button type="button" onClick={() => setActiveTab("sesi")} className={`${BTN_PRIMARY} mt-4`}><Plus size={16} aria-hidden="true" /> Buka sesi rapat</button>
                 </div>
+              ) : (
+                <>
+                  <Field id="pilih-sesi" label="Rapat">
+                    <select id="pilih-sesi" value={selectedSesi} onChange={(e) => pickSesi(e.target.value)} className={INPUT}>
+                      {sesiList.map((s) => <option key={s.id} value={s.id}>{s.nama_kegiatan} ({fmtDate(s.waktu_buka)}){s.is_active ? " – aktif" : ""}</option>)}
+                    </select>
+                  </Field>
 
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-slate-50 p-3.5 sm:p-4 rounded-xl border border-slate-200">
-                  <label
-                    htmlFor="filter-sesi-select"
-                    className="flex items-center gap-2 text-xs font-bold text-slate-800 shrink-0"
-                  >
-                    <Filter size={15} className="text-emerald-700" />
-                    <span>Acara Kegiatan:</span>
-                  </label>
-                  <select
-                    id="filter-sesi-select"
-                    value={selectedSesiFilter}
-                    onChange={(e) => handleSelectSesiChange(e.target.value)}
-                    className="w-full sm:w-auto sm:min-w-65 max-w-full min-h-11 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-900 outline-none focus-visible:border-emerald-700"
-                  >
-                    {sesiList.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.nama_kegiatan} {s.is_active ? "(Aktif)" : ""}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="relative w-full sm:max-w-sm">
-                    <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
-                    <input
-                      type="text"
-                      aria-label="Cari nama atau bidang"
-                      placeholder="Cari nama anggota atau bidang..."
-                      value={searchPerSesi}
-                      onChange={(e) => setSearchPerSesi(e.target.value)}
-                      className="w-full min-h-11 rounded-lg border border-slate-300 bg-white pl-9 pr-3.5 py-2 text-xs font-semibold text-slate-900 placeholder:text-slate-500 outline-none focus-visible:border-emerald-700"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-4 sm:flex gap-1.5 w-full sm:w-auto">
-                    {(["semua", "hadir", "izin", "sakit"] as const).map((st) => (
-                      <button
-                        key={st}
-                        type="button"
-                        onClick={() => setStatusFilter(st)}
-                        className={`min-h-10.5 px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-bold capitalize border transition cursor-pointer ${
-                          statusFilter === st
-                            ? "bg-slate-900 text-white border-slate-900"
-                            : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
-                        }`}
-                      >
-                        {st}
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                    {(["hadir", "izin", "sakit", "belum"] as const).map((k) => (
+                      <button key={k} type="button" aria-pressed={statusFilter === k} onClick={() => setStatusFilter(statusFilter === k ? "semua" : k)}
+                        className={`cursor-pointer rounded-xl border p-3.5 text-left transition ${FOCUS} ${statusFilter === k ? "border-ipm-blue bg-ipm-blue/5 ring-2 ring-ipm-blue/20" : "border-border-subtle hover:border-slate-300"}`}>
+                        <span className={`block font-heading text-3xl font-extrabold tabular-nums leading-none ${STATUS[k].text}`}>{counts[k]}</span>
+                        <span className="mt-1.5 block text-sm text-ink-secondary">{STATUS[k].label}</span>
                       </button>
                     ))}
                   </div>
-                </div>
 
-                <div className="space-y-3">
-                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 flex items-center gap-2">
-                    <Users size={14} />
-                    <span>Daftar Sudah Absen ({filteredLogSesiList.length} Orang)</span>
-                  </h3>
+                  <div className="flex h-2.5 overflow-hidden rounded-full bg-slate-100" role="img" aria-label={`${counts.hadir} hadir, ${counts.izin} izin, ${counts.sakit} sakit, ${counts.belum} belum absen`}>
+                    {(["hadir", "izin", "sakit"] as const).map((k) => <span key={k} className={`${STATUS[k].bar} transition-[width] duration-500`} style={{ width: `${(counts[k] / Math.max(allRows.length, 1)) * 100}%` }} />)}
+                  </div>
 
-                  {filteredLogSesiList.length === 0 ? (
-                    <div className="py-8 px-4 text-center text-xs font-semibold text-slate-600 bg-slate-50 rounded-xl border border-slate-200">
-                      {searchPerSesi || statusFilter !== "semua"
-                        ? "Data tidak ditemukan untuk filter yang dipilih."
-                        : "Belum ada presensi yang masuk pada sesi ini."}
-                    </div>
+                  <SearchBox value={search} onChange={setSearch} placeholder="Cari nama atau bidang…" />
+
+                  {loading ? <Skeleton /> : rows.length === 0 ? (
+                    <p className="rounded-xl border border-dashed border-slate-300 py-10 text-center text-sm text-ink-secondary">
+                      {q || statusFilter !== "semua" ? "Tidak ada anggota yang cocok dengan filter ini." : "Belum ada data kehadiran."}
+                    </p>
                   ) : (
-                    <>
-                      {/* Reflow card layout on mobile to prevent horizontal table scrolling */}
-                      <div className="md:hidden space-y-2.5">
-                        {filteredLogSesiList.map((log) => {
-                          const memberInfo = log.anggota || anggotaMap.get(log.anggota_id);
-                          return (
-                            <article
-                              key={log.id}
-                              className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2.5"
-                            >
-                              <div className="flex items-start justify-between gap-2.5">
-                                <div className="min-w-0">
-                                  <h4 className="text-sm font-bold text-slate-900 wrap-break-word">
-                                    {memberInfo?.nama || "Anggota"}
-                                  </h4>
-                                  <p className="text-xs text-slate-600 mt-0.5">
-                                    {memberInfo?.bidang || "-"}
-                                  </p>
-                                </div>
-                                <span
-                                  className={`shrink-0 px-2.5 py-1 rounded-md border text-[10px] font-bold uppercase ${getStatusBadgeClass(
-                                    log.status
-                                  )}`}
-                                >
-                                  {log.status}
-                                </span>
-                              </div>
-
-                              <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-3 py-2 text-xs text-slate-700 wrap-break-word">
-                                {log.keterangan || "-"}
-                              </div>
-
-                              <div className="flex items-center justify-between text-[11px] text-slate-600 pt-0.5">
-                                <span>Waktu Masuk</span>
-                                <span className="font-mono font-bold text-slate-800">
-                                  {formatWaktuRealtime(log.waktu_absen || log.created_at)}
-                                </span>
-                              </div>
-                            </article>
-                          );
-                        })}
-                      </div>
-
-                      <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200">
-                        <table className="w-full text-left text-xs">
-                          <thead className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200 uppercase text-[10px]">
-                            <tr>
-                              <th className="py-3 px-4">Nama Anggota</th>
-                              <th className="py-3 px-4">Bidang</th>
-                              <th className="py-3 px-4 text-center">Status</th>
-                              <th className="py-3 px-4">Keterangan Verifikasi</th>
-                              <th className="py-3 px-4 text-right">Waktu Masuk</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100 font-medium">
-                            {filteredLogSesiList.map((log) => {
-                              const memberInfo = log.anggota || anggotaMap.get(log.anggota_id);
-                              return (
-                                <tr key={log.id} className="hover:bg-slate-50">
-                                  <td className="py-3 px-4 font-bold text-slate-900">
-                                    {memberInfo?.nama || "Anggota"}
-                                  </td>
-                                  <td className="py-3 px-4 text-slate-700">
-                                    {memberInfo?.bidang || "-"}
-                                  </td>
-                                  <td className="py-3 px-4 text-center">
-                                    <span
-                                      className={`px-2.5 py-1 rounded-md border text-[10px] font-bold uppercase ${getStatusBadgeClass(
-                                        log.status
-                                      )}`}
-                                    >
-                                      {log.status}
-                                    </span>
-                                  </td>
-                                  <td className="py-3 px-4 text-slate-700">
-                                    {log.keterangan || "-"}
-                                  </td>
-                                  <td className="py-3 px-4 text-right text-slate-800 font-mono font-bold text-[11px]">
-                                    {formatWaktuRealtime(log.waktu_absen || log.created_at)}
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-                    </>
-                  )}
-
-                  {anggotaBelumAbsen.length > 0 && (
-                    <div className="mt-6 border-t border-slate-200 pt-4">
-                      <h4 className="text-xs font-extrabold uppercase tracking-wider text-rose-700 mb-2.5">
-                        Belum Absen ({anggotaBelumAbsen.length} Orang)
-                      </h4>
-                      <div className="flex flex-wrap gap-1.5 max-h-56 overflow-y-auto sm:max-h-none pr-1">
-                        {anggotaBelumAbsen.map((a) => (
-                          <span
-                            key={a.id}
-                            className="px-2.5 py-1.5 rounded-md bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-800"
-                          >
-                            {a.nama}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {rekapSubTab === "keseluruhan" && (
-              <div className="space-y-4">
-                <div className="relative w-full sm:max-w-sm">
-                  <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
-                  <input
-                    type="text"
-                    aria-label="Cari anggota pada rekap akumulasi"
-                    placeholder="Cari nama anggota atau bidang..."
-                    value={searchKeseluruhan}
-                    onChange={(e) => setSearchKeseluruhan(e.target.value)}
-                    className="w-full min-h-11 rounded-lg border border-slate-300 bg-white pl-9 pr-3.5 py-2 text-xs font-semibold text-slate-900 placeholder:text-slate-500 outline-none focus-visible:border-emerald-700"
-                  />
-                </div>
-
-                {loading ? (
-                  <div className="py-10 text-center font-semibold text-xs text-slate-600 flex items-center justify-center gap-2">
-                    <Loader2 size={16} className="animate-spin motion-reduce:animate-none text-emerald-700" />
-                    <span>Memuat data rekapitulasi...</span>
-                  </div>
-                ) : filteredRekapList.length === 0 ? (
-                  <div className="py-10 text-center text-xs font-semibold text-slate-600">
-                    {searchKeseluruhan
-                      ? "Nama anggota atau bidang tidak ditemukan."
-                      : "Belum ada data rekapitulasi."}
-                  </div>
-                ) : (
-                  <>
-                    <div className="md:hidden space-y-2.5">
-                      {filteredRekapList.map((r) => (
-                        <article
-                          key={r.anggota_id}
-                          className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3"
-                        >
-                          <div>
-                            <h3 className="text-sm font-bold text-slate-900 wrap-break-word">
-                              {r.nama}
-                            </h3>
-                            <p className="text-xs text-slate-600 mt-0.5">{r.bidang}</p>
+                    <ul className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-border-subtle">
+                      {rows.map((r) => (
+                        <li key={r.key} className="flex items-center gap-3 px-3.5 py-3">
+                          <span aria-hidden="true" className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-bold ${STATUS[r.status].chip}`}>{r.nama.charAt(0).toUpperCase()}</span>
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-semibold">{r.nama}</p>
+                            <p className="truncate text-xs text-slate-500">{r.bidang}</p>
+                            {r.ket && !r.ket.startsWith("Input Manual") && <p className="mt-0.5 line-clamp-2 wrap-break-word text-xs text-ink-secondary">{r.ket}</p>}
                           </div>
-
-                          <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 text-center">
-                            <div className="rounded-lg bg-emerald-50 border border-emerald-200 py-1.5 px-2">
-                              <span className="block text-[10px] font-bold text-emerald-800 uppercase">
-                                Hadir
-                              </span>
-                              <span className="text-sm font-extrabold text-emerald-950">
-                                {r.total_hadir}
-                              </span>
+                          {r.status === "belum" ? (
+                            <div className="flex shrink-0 gap-1" role="group" aria-label={`Catat ${r.nama}`}>
+                              {(["hadir", "izin", "sakit"] as const).map((st) => (
+                                <button key={st} type="button" onClick={() => quickMark(r.anggotaId, st)} aria-label={`Tandai ${r.nama} ${STATUS[st].label.toLowerCase()}`}
+                                  className={`min-h-10 min-w-10 cursor-pointer rounded-lg border border-slate-300 px-2 text-xs font-semibold text-slate-700 hover:border-ipm-blue hover:bg-ipm-blue hover:text-white sm:px-3 ${FOCUS}`}>
+                                  <span className="sm:hidden">{STATUS[st].label[0]}</span><span className="hidden sm:inline">{STATUS[st].label}</span>
+                                </button>
+                              ))}
                             </div>
-                            <div className="rounded-lg bg-sky-50 border border-sky-200 py-1.5 px-2">
-                              <span className="block text-[10px] font-bold text-sky-800 uppercase">
-                                Izin
-                              </span>
-                              <span className="text-sm font-extrabold text-sky-950">
-                                {r.total_izin}
-                              </span>
+                          ) : (
+                            <div className="flex shrink-0 items-center gap-1">
+                              <div className="text-right">
+                                <span className={`inline-block rounded-md px-2 py-0.5 text-xs font-semibold ${STATUS[r.status].chip}`}>{STATUS[r.status].label}</span>
+                                <p className="mt-1 text-xs tabular-nums text-slate-500">{fmtTime(r.waktu)} WIB</p>
+                              </div>
+                              <button type="button" onClick={() => openEdit(r)} aria-label={`Ubah presensi ${r.nama}`} title="Ubah atau hapus catatan"
+                                className={`flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-ipm-blue ${FOCUS}`}><Pencil size={16} aria-hidden="true" /></button>
                             </div>
-                            <div className="rounded-lg bg-amber-50 border border-amber-200 py-1.5 px-2">
-                              <span className="block text-[10px] font-bold text-amber-800 uppercase">
-                                Sakit
-                              </span>
-                              <span className="text-sm font-extrabold text-amber-950">
-                                {r.total_sakit}
-                              </span>
-                            </div>
-                          </div>
-                        </article>
+                          )}
+                        </li>
                       ))}
-                    </div>
+                    </ul>
+                  )}
+                </>
+              )
+            ) : (
+              <>
+                <div className="flex flex-col gap-2.5 sm:flex-row">
+                  <div className="flex-1"><SearchBox value={search} onChange={setSearch} placeholder="Cari nama atau bidang…" /></div>
+                  <select aria-label="Urutkan" value={sortRekap} onChange={(e) => setSortRekap(e.target.value as typeof sortRekap)} className={`${INPUT} sm:w-52`}>
+                    <option value="terbanyak">Paling sering hadir</option>
+                    <option value="tersedikit">Paling jarang hadir</option>
+                    <option value="nama">Nama A–Z</option>
+                  </select>
+                </div>
+                <p className="text-sm text-ink-secondary">Persentase dihitung dari {sesiList.length} rapat yang tercatat.</p>
 
-                    <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200">
-                      <table className="w-full text-left text-xs">
-                        <thead className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200 uppercase text-[10px]">
-                          <tr>
-                            <th className="py-3 px-4">Nama Anggota</th>
-                            <th className="py-3 px-4">Bidang</th>
-                            <th className="py-3 px-4 text-center">Total Hadir</th>
-                            <th className="py-3 px-4 text-center">Total Izin</th>
-                            <th className="py-3 px-4 text-center">Total Sakit</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 font-medium">
-                          {filteredRekapList.map((r) => (
-                            <tr key={r.anggota_id} className="hover:bg-slate-50">
-                              <td className="py-3 px-4 font-bold text-slate-900">{r.nama}</td>
-                              <td className="py-3 px-4 text-slate-700">{r.bidang}</td>
-                              <td className="py-3 px-4 text-center text-emerald-800 font-bold">
-                                {r.total_hadir}
-                              </td>
-                              <td className="py-3 px-4 text-center text-sky-800 font-bold">
-                                {r.total_izin}
-                              </td>
-                              <td className="py-3 px-4 text-center text-amber-800 font-bold">
-                                {r.total_sakit}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </>
+                {loading ? <Skeleton /> : rekapRows.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-slate-300 py-10 text-center text-sm text-ink-secondary">{q ? "Nama anggota atau bidang tidak ditemukan." : "Belum ada data rekapitulasi."}</p>
+                ) : (
+                  <ul className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-border-subtle">
+                    {rekapRows.map((r, i) => (
+                      <li key={r.anggota_id} className="grid grid-cols-[2rem_1fr] gap-x-3 gap-y-2 px-3.5 py-3 sm:grid-cols-[2rem_1fr_14rem_auto] sm:items-center">
+                        <span className="pt-0.5 text-sm tabular-nums text-slate-400 sm:pt-0">{i + 1}</span>
+                        <div className="min-w-0"><p className="truncate text-sm font-semibold">{r.nama}</p><p className="truncate text-xs text-slate-500">{r.bidang}</p></div>
+                        <div className="col-start-2 flex items-center gap-2.5 sm:col-start-auto">
+                          <div className="h-2 flex-1 overflow-hidden rounded-full bg-slate-100"><div className={`h-full rounded-full ${pct(r) >= 75 ? "bg-ipm-green" : pct(r) >= 50 ? "bg-ipm-yellow" : "bg-rose-500"}`} style={{ width: `${pct(r)}%` }} /></div>
+                          <span className="w-10 text-right text-sm font-bold tabular-nums">{pct(r)}%</span>
+                        </div>
+                        <div className="col-start-2 flex gap-1.5 text-xs font-semibold sm:col-start-auto">
+                          <span className={`rounded-md px-2 py-0.5 ${STATUS.hadir.chip}`}>H {r.total_hadir}</span>
+                          <span className={`rounded-md px-2 py-0.5 ${STATUS.izin.chip}`}>I {r.total_izin}</span>
+                          <span className={`rounded-md px-2 py-0.5 ${STATUS.sakit.chip}`}>S {r.total_sakit}</span>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
                 )}
-              </div>
+              </>
             )}
           </section>
         )}
 
+        {/* ===== Sesi rapat ===== */}
         {activeTab === "sesi" && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6">
-            <section className="lg:col-span-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 space-y-4 h-fit">
-              <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-                <Plus size={18} className="text-emerald-700" />
-                <span>Buka Sesi Rapat</span>
-              </h2>
-
-              <form onSubmit={handleBuatSesi} className="space-y-4">
-                <div>
-                  <label htmlFor="input-nama-kegiatan" className="block text-xs font-bold text-slate-800 mb-1.5">
-                    Nama Kegiatan Rapat
-                  </label>
-                  <input
-                    id="input-nama-kegiatan"
-                    type="text"
-                    required
-                    placeholder="Contoh: Rapat Evaluasi Bidang"
-                    value={namaKegiatan}
-                    onChange={(e) => setNamaKegiatan(e.target.value)}
-                    className="w-full min-h-11 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-900 placeholder:text-slate-500 outline-none focus-visible:border-emerald-700"
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="select-metode-sesi" className="block text-xs font-bold text-slate-800 mb-1.5">
-                    Metode Verifikasi
-                  </label>
-                  <select
-                    id="select-metode-sesi"
-                    value={metodeSesi}
-                    onChange={(e) => setMetodeSesi(e.target.value as MetodePresensi)}
-                    className="w-full min-h-11 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-900 outline-none focus-visible:border-emerald-700"
-                  >
-                    <option value="gps">GPS Mandiri (Radius 100m)</option>
-                    <option value="hybrid">Hybrid (GPS + Kiosk NFC)</option>
-                    <option value="kiosk">Khusus Kiosk NFC & Kamera</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label htmlFor="input-durasi-menit" className="block text-xs font-bold text-slate-800 mb-1.5">
-                    Durasi Sesi (Menit)
-                  </label>
-                  <input
-                    id="input-durasi-menit"
-                    type="number"
-                    min={1}
-                    max={1440}
-                    required
-                    value={durasiMenit || ""}
-                    onChange={(e) => setDurasiMenit(parseInt(e.target.value) || 0)}
-                    className="w-full min-h-11 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-900 outline-none focus-visible:border-emerald-700"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="w-full min-h-11.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 py-3 text-xs font-bold text-white transition cursor-pointer"
-                >
-                  {isSubmitting ? "Membuka Rapat..." : "Buka Sesi Rapat Baru"}
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-[360px_minmax(0,1fr)]">
+            <section className={`${CARD} h-fit p-4 sm:p-6`}>
+              <h2 className="text-lg font-bold">Buka sesi rapat</h2>
+              <p className="mt-1 text-sm text-ink-secondary">Membuka sesi baru akan menutup sesi yang sedang aktif.</p>
+              <form onSubmit={handleBuat} className="mt-5 space-y-4">
+                <Field id="nama-kegiatan" label="Nama kegiatan">
+                  <input id="nama-kegiatan" required placeholder="Contoh: Rapat evaluasi bidang" value={namaKegiatan} onChange={(e) => setNamaKegiatan(e.target.value)} className={INPUT} />
+                </Field>
+                <fieldset>
+                  <legend className="mb-1.5 text-sm font-medium text-slate-800">Metode verifikasi</legend>
+                  <div className="grid gap-2">
+                    {METODE.map((m) => (
+                      <label key={m.v} className={`flex min-h-12 cursor-pointer items-center gap-3 rounded-lg border px-3.5 py-2 has-focus-visible:outline-2 has-focus-visible:outline-ipm-blue ${metode === m.v ? "border-ipm-blue bg-ipm-blue/5" : "border-slate-300 hover:bg-slate-50"}`}>
+                        <input type="radio" name="metode" value={m.v} checked={metode === m.v} onChange={() => setMetode(m.v)} className="accent-ipm-blue" />
+                        <span className="text-sm font-semibold">{m.label}</span>
+                        <span className="ml-auto text-xs text-slate-500">{m.note}</span>
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+                {metode !== "kiosk" && (
+                  <fieldset>
+                    <legend className="mb-1.5 text-sm font-medium text-slate-800">Lokasi presensi</legend>
+                    <div className="grid gap-2">
+                      {LOKASI_MODE.map((m) => (
+                        <label key={m.v} className={`flex min-h-12 cursor-pointer items-center gap-3 rounded-lg border px-3.5 py-2 has-focus-visible:outline-2 has-focus-visible:outline-ipm-blue ${modeLokasi === m.v ? "border-ipm-blue bg-ipm-blue/5" : "border-slate-300 hover:bg-slate-50"}`}>
+                          <input type="radio" name="mode-lokasi" value={m.v} checked={modeLokasi === m.v} onChange={() => setModeLokasi(m.v)} className="accent-ipm-blue" />
+                          <span className="text-sm font-semibold">{m.label}</span>
+                          <span className="ml-auto text-xs text-slate-500">{m.note}</span>
+                        </label>
+                      ))}
+                    </div>
+                    {modeLokasi === "kustom" && (
+                      <div className="mt-3 space-y-3 rounded-xl border border-border-subtle bg-slate-50 p-3.5">
+                        <Field id="lokasi-nama" label="Nama lokasi">
+                          <input id="lokasi-nama" maxLength={80} placeholder="Contoh: Aula Kecamatan Cileungsi" value={lokasiNama} onChange={(e) => setLokasiNama(e.target.value)} className={INPUT} />
+                        </Field>
+                        <div>
+                          <p className="mb-1.5 text-sm font-medium text-slate-800">Radius presensi</p>
+                          <div className="grid grid-cols-3 gap-2">
+                            {RADIUS_PILIHAN.map((r) => (
+                              <button key={r} type="button" aria-pressed={radiusM === r} onClick={() => setRadiusM(r)} className={`min-h-10 cursor-pointer rounded-lg border text-sm font-semibold ${FOCUS} ${radiusM === r ? "border-ipm-blue bg-ipm-blue/10 text-ipm-blue" : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"}`}>{r} m</button>
+                            ))}
+                          </div>
+                        </div>
+                        <div>
+                          <p className="mb-1.5 text-sm font-medium text-slate-800">Titik lokasi</p>
+                          <button type="button" onClick={ambilTitikForm} disabled={marking === "form"} className={`${BTN_LINE} w-full`}>
+                            {marking === "form" ? <><Loader2 size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Mengambil lokasi…</> : <><Crosshair size={16} aria-hidden="true" /> {titik ? "Ambil ulang lokasi saya" : "Pakai lokasi saya sekarang"}</>}
+                          </button>
+                          {titik ? (
+                            <p className="mt-2 flex items-center gap-1.5 text-sm font-medium text-[#00843f]"><CheckCircle2 size={15} aria-hidden="true" /> Titik tersimpan, akurasi ±{titik.acc} m.</p>
+                          ) : (
+                            <p className="mt-2 text-sm text-ink-secondary">Belum di lokasi? Lewati saja. Admin mana pun yang sudah tiba bisa menandai titiknya setelah sesi dibuka. Sebelum itu, anggota belum bisa presensi hadir.</p>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </fieldset>
+                )}
+                <Field id="durasi" label="Durasi sesi (menit)">
+                  <div className="mb-2 grid grid-cols-4 gap-2">
+                    {[15, 30, 60, 90].map((m) => (
+                      <button key={m} type="button" aria-pressed={durasi === m} onClick={() => setDurasi(m)} className={`min-h-10 cursor-pointer rounded-lg border text-sm font-semibold ${FOCUS} ${durasi === m ? "border-ipm-blue bg-ipm-blue/10 text-ipm-blue" : "border-slate-300 text-slate-700 hover:bg-slate-50"}`}>{m}</button>
+                    ))}
+                  </div>
+                  <input id="durasi" type="number" min={1} max={1440} required value={durasi || ""} onChange={(e) => setDurasi(parseInt(e.target.value) || 0)} className={INPUT} />
+                </Field>
+                <button type="submit" disabled={submitting} className={`${BTN_PRIMARY} w-full`}>
+                  {submitting ? <><Loader2 size={16} className="animate-spin motion-reduce:animate-none" /> Membuka sesi…</> : <><Plus size={16} aria-hidden="true" /> Buka sesi rapat</>}
                 </button>
               </form>
             </section>
 
-            <section className="lg:col-span-8 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 space-y-4">
-              <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-                <Clock size={18} className="text-emerald-700" />
-                <span>Daftar & Riwayat Sesi</span>
-              </h2>
-
+            <section className={`${CARD} min-w-0 p-4 sm:p-6`}>
+              <h2 className="text-lg font-bold">Riwayat sesi</h2>
               {sesiList.length === 0 ? (
-                <div className="py-10 text-center text-xs font-semibold text-slate-600">
-                  Belum ada sesi rapat yang dibuat.
-                </div>
+                <p className="mt-4 rounded-xl border border-dashed border-slate-300 py-10 text-center text-sm text-ink-secondary">Belum ada sesi rapat yang dibuat.</p>
               ) : (
-                <div className="space-y-3">
-                  {sesiList.map((s) => {
-                    const sisaDetik = sisaDetikMap[s.id] ?? 0;
-
-                    return (
-                      <div
-                        key={s.id}
-                        className="p-4 rounded-xl border border-slate-200 bg-slate-50 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3.5"
-                      >
-                        <div className="space-y-1.5 w-full sm:w-auto">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span
-                              className={`px-2.5 py-0.5 rounded-md text-[10px] font-bold ${
-                                s.is_active
-                                  ? "bg-emerald-100 text-emerald-900"
-                                  : "bg-slate-200 text-slate-700"
-                              }`}
-                            >
-                              {s.is_active ? "Sesi Aktif" : "Selesai"}
-                            </span>
-                            <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[10px] font-bold text-slate-700 uppercase">
-                              {s.metode || "gps"}
-                            </span>
-                            <span className="text-xs font-mono font-bold text-emerald-800 flex items-center gap-1">
-                              <KeyRound size={12} />
-                              <span>Kode: {s.kode_akses}</span>
-                            </span>
-                          </div>
-
-                          <h3 className="text-sm font-bold text-slate-900 wrap-break-word">
-                            {s.nama_kegiatan}
-                          </h3>
-
-                          {s.is_active && (
-                            <div className="flex items-center gap-1.5 text-xs font-bold pt-0.5">
-                              <Timer
-                                size={14}
-                                className={sisaDetik <= 60 ? "text-rose-700" : "text-emerald-700"}
-                              />
-                              <span className="text-slate-600 font-medium">Sisa Waktu:</span>
-                              <span
-                                className={`font-mono ${
-                                  sisaDetik <= 60 ? "text-rose-700 font-extrabold" : "text-slate-900"
-                                }`}
-                              >
-                                {formatTimeRemaining(sisaDetik)}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-
-                        <div
-                          className={`w-full sm:w-auto shrink-0 ${
-                            s.is_active ? "grid grid-cols-3 sm:flex gap-2" : "flex justify-end"
-                          }`}
-                        >
-                          {s.is_active && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setActivePromptSesiId(s.id);
-                                  setShowExtendModal(true);
-                                }}
-                                className="min-h-11 px-3 py-2 rounded-lg bg-white text-emerald-800 border border-emerald-300 text-xs font-bold hover:bg-emerald-50 transition cursor-pointer inline-flex items-center justify-center gap-1"
-                              >
-                                <Hourglass size={13} />
-                                <span>+ Waktu</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleTutupSesi(s.id)}
-                                className="min-h-11 px-3 py-2 rounded-lg bg-amber-50 text-amber-900 border border-amber-300 text-xs font-bold hover:bg-amber-100 transition cursor-pointer inline-flex items-center justify-center"
-                              >
-                                Tutup
-                              </button>
-                            </>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setDeletingSesi(s)}
-                            aria-label={`Hapus sesi ${s.nama_kegiatan}`}
-                            className="w-full sm:w-auto min-h-11 px-3 py-2 rounded-lg bg-rose-50 text-rose-800 border border-rose-200 text-xs font-bold hover:bg-rose-100 transition cursor-pointer inline-flex items-center justify-center gap-1"
-                          >
-                            <Trash2 size={13} />
-                            <span>Hapus</span>
-                          </button>
-                        </div>
+                <ul className="mt-4 space-y-2.5">
+                  {sesiList.map((s) => (
+                    <li key={s.id} className={`rounded-xl border p-3.5 ${s.is_active ? "border-ipm-green/40 bg-ipm-green/5" : "border-border-subtle"}`}>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={`rounded-md px-2 py-0.5 text-xs font-semibold ${s.is_active ? "bg-[#00843f] text-white" : "bg-slate-100 text-ink-secondary"}`}>{s.is_active ? "Aktif" : "Selesai"}</span>
+                        <span className="rounded-md border border-border-subtle bg-white px-2 py-0.5 text-xs font-medium text-ink-secondary">{METODE.find((m) => m.v === (s.metode || "gps"))?.label}</span>
+                        <span className="text-xs tabular-nums text-slate-500">{fmtDate(s.waktu_buka)}, {fmtTime(s.waktu_buka)}–{fmtTime(s.waktu_tutup)}</span>
                       </div>
-                    );
-                  })}
-                </div>
+                      <h3 className="mt-1.5 wrap-break-word text-[15px] font-semibold">{s.nama_kegiatan}</h3>
+                      {(s.metode ?? "gps") !== "kiosk" && <div className="mt-2"><LokasiBar s={s} dark={false} busy={marking === s.id} onMark={() => tandaiLokasi(s)} /></div>}
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <button type="button" onClick={() => { pickSesi(s.id); setActiveTab("rekap"); setSubTab("per_sesi"); }} className={`${BTN_LINE} min-h-10 px-3`}><ClipboardList size={15} aria-hidden="true" /> Lihat kehadiran</button>
+                        {s.is_active && <button type="button" onClick={() => handleTutup(s.id)} className={`${BTN_LINE} min-h-10 px-3`}>Tutup</button>}
+                        <button type="button" onClick={() => setDeleting(s)} aria-label={`Hapus sesi ${s.nama_kegiatan}`} className={`${BTN} ml-auto min-h-10 border border-rose-200 px-3 text-rose-700 hover:bg-rose-50`}><Trash2 size={15} aria-hidden="true" /> Hapus</button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
               )}
             </section>
           </div>
         )}
 
+        {/* ===== Input susulan ===== */}
         {activeTab === "manual" && (
-          <section className="mx-auto max-w-xl rounded-2xl border border-slate-200 bg-white p-5 sm:p-8 space-y-5">
-            <div>
-              <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-                <UserPlus size={18} className="text-emerald-700" />
-                <span>Presensi Susulan oleh Admin</span>
-              </h2>
-              <p className="text-xs text-slate-600 mt-1">
-                Catat kehadiran anggota yang datang terlambat atau mengalami kendala perangkat.
-              </p>
-            </div>
-
-            <form onSubmit={handlePresensiManual} className="space-y-4">
-              <div>
-                <label htmlFor="select-sesi-manual" className="block text-xs font-bold text-slate-800 mb-1.5">
-                  Sesi Kegiatan
-                </label>
-                <select
-                  id="select-sesi-manual"
-                  value={selectedSesiManual}
-                  onChange={(e) => setSelectedSesiManual(e.target.value)}
-                  required
-                  className="w-full min-h-11 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-900 outline-none focus-visible:border-emerald-700"
-                >
-                  <option value="">Pilih sesi kegiatan...</option>
-                  {sesiList.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.nama_kegiatan} {s.is_active ? "(Aktif)" : "(Selesai)"}
-                    </option>
-                  ))}
+          <section className={`${CARD} mx-auto max-w-xl p-5 sm:p-8`}>
+            <h2 className="text-lg font-bold">Presensi susulan</h2>
+            <p className="mt-1 text-sm text-ink-secondary">Catat anggota yang terlambat atau punya kendala perangkat. Untuk banyak anggota sekaligus, lebih cepat lewat tab Rekap.</p>
+            <form onSubmit={handleManual} className="mt-5 space-y-4">
+              <Field id="m-sesi" label="Sesi kegiatan">
+                <select id="m-sesi" required value={manualSesi} onChange={(e) => setManualSesi(e.target.value)} className={INPUT}>
+                  <option value="">Pilih sesi kegiatan…</option>
+                  {sesiList.map((s) => <option key={s.id} value={s.id}>{s.nama_kegiatan} {s.is_active ? "(aktif)" : "(selesai)"}</option>)}
                 </select>
-              </div>
-
-              <div>
-                <label htmlFor="select-anggota-manual" className="block text-xs font-bold text-slate-800 mb-1.5">
-                  Nama Anggota
-                </label>
-                <select
-                  id="select-anggota-manual"
-                  value={selectedAnggotaManual}
-                  onChange={(e) => setSelectedAnggotaManual(e.target.value)}
-                  required
-                  className="w-full min-h-11 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-900 outline-none focus-visible:border-emerald-700"
-                >
-                  <option value="">Pilih nama anggota...</option>
-                  {anggotaList.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.nama} ({a.bidang})
-                    </option>
-                  ))}
+              </Field>
+              <Field id="m-anggota" label="Nama anggota">
+                <select id="m-anggota" required value={manualAnggota} onChange={(e) => setManualAnggota(e.target.value)} className={INPUT}>
+                  <option value="">Pilih nama anggota…</option>
+                  {anggotaList.map((a) => <option key={a.id} value={a.id}>{a.nama} ({a.bidang})</option>)}
                 </select>
+              </Field>
+              <div>
+                <p className="mb-1.5 text-sm font-medium text-slate-800">Status kehadiran</p>
+                <Segmented value={manualStatus} onChange={setManualStatus} label="Status kehadiran" options={(["hadir", "izin", "sakit"] as const).map((v) => ({ v, label: STATUS[v].label }))} />
               </div>
-
-              <fieldset>
-                <legend className="block text-xs font-bold text-slate-800 mb-1.5">
-                  Status Kehadiran
-                </legend>
-                <div className="grid grid-cols-3 gap-2">
-                  {(["hadir", "izin", "sakit"] as const).map((st) => (
-                    <button
-                      key={st}
-                      type="button"
-                      onClick={() => setStatusManual(st)}
-                      aria-pressed={statusManual === st}
-                      className={`min-h-11 rounded-lg text-xs font-bold capitalize border transition cursor-pointer ${
-                        statusManual === st
-                          ? "bg-emerald-700 text-white border-emerald-700"
-                          : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
-                      }`}
-                    >
-                      {st}
-                    </button>
-                  ))}
-                </div>
-              </fieldset>
-
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                className="w-full min-h-11.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 py-3 text-xs font-bold text-white transition cursor-pointer"
-              >
-                {isSubmitting ? "Menyimpan Data..." : "Simpan Presensi Susulan"}
-              </button>
+              <button type="submit" disabled={submitting} className={`${BTN_PRIMARY} w-full`}>{submitting ? "Menyimpan…" : "Simpan presensi susulan"}</button>
             </form>
           </section>
         )}
       </div>
     </main>
+  );
+}
+
+function SearchBox({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder: string }) {
+  return (
+    <div className="relative">
+      <Search size={17} aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+      <input type="search" aria-label={placeholder} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} className={`${INPUT} pl-10 [&::-webkit-search-cancel-button]:hidden`} />
+    </div>
+  );
+}
+
+function Skeleton() {
+  return (
+    <div className="animate-pulse space-y-2 motion-reduce:animate-none" aria-busy="true">
+      {[0, 1, 2, 3].map((i) => <div key={i} className="h-16 rounded-xl bg-slate-100" />)}
+      <span className="sr-only">Memuat data…</span>
+    </div>
   );
 }

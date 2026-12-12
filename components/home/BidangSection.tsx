@@ -4,14 +4,14 @@ import { ArrowRight } from "lucide-react";
 import { Reveal, RevealText } from "@/components/Reveal";
 
 const bidang = [
-  { nama: "Badan Pengurus Harian", gambar: "/kelompok/bph-gabungan.png", href: "/organisasi/bph", warna: "from-amber-600/80" },
-  { nama: "Perkaderan", gambar: "/kelompok/perkaderan-gabungan.png", href: "/organisasi/perkaderan", warna: "from-blue-600/80" },
-  { nama: "KDI", gambar: "/kelompok/kdi-gabungan.png", href: "/organisasi/kdi", warna: "from-green-600/80" },
-  { nama: "PIP", gambar: "/kelompok/pip-gabungan.png", href: "/organisasi/pip", warna: "from-yellow-500/80" },
-  { nama: "ASBO", gambar: "/kelompok/asbo-gabungan.png", href: "/organisasi/asbo", warna: "from-purple-600/80" },
-  { nama: "PKK", gambar: "/kelompok/pkk-gabungan.png", href: "/organisasi/pkk", warna: "from-pink-600/80" },
-  { nama: "Advokasi", gambar: "/kelompok/advokasi-gabungan.png", href: "/organisasi/advokasi", warna: "from-cyan-600/80" },
-  { nama: "Ke-IPMAWATIAN", gambar: "/kelompok/ipmawati-gabungan.png", href: "/organisasi/ipmawati", warna: "from-rose-600/80" },
+  { nama: "Badan Pengurus Harian", gambar: "/kelompok/bph-gabungan.webp", href: "/organisasi/bph", warna: "from-amber-600/80" },
+  { nama: "Perkaderan", gambar: "/kelompok/perkaderan-gabungan.webp", href: "/organisasi/perkaderan", warna: "from-blue-600/80" },
+  { nama: "KDI", gambar: "/kelompok/kdi-gabungan.webp", href: "/organisasi/kdi", warna: "from-green-600/80" },
+  { nama: "PIP", gambar: "/kelompok/pip-gabungan.webp", href: "/organisasi/pip", warna: "from-yellow-500/80" },
+  { nama: "ASBO", gambar: "/kelompok/asbo-gabungan.webp", href: "/organisasi/asbo", warna: "from-purple-600/80" },
+  { nama: "PKK", gambar: "/kelompok/pkk-gabungan.webp", href: "/organisasi/pkk", warna: "from-pink-600/80" },
+  { nama: "Advokasi", gambar: "/kelompok/advokasi-gabungan.webp", href: "/organisasi/advokasi", warna: "from-cyan-600/80" },
+  { nama: "Ke-IPMAWATIAN", gambar: "/kelompok/ipmawati-gabungan.webp", href: "/organisasi/ipmawati", warna: "from-rose-600/80" },
 ];
 
 export default function BidangSection() {

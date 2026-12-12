@@ -1,100 +1,83 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Image from "next/image";
-import { motion } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
+
+const EASE = [0.16, 1, 0.3, 1] as const;
+
+// Warna identitas IPM: biru, hijau, kuning.
+const RIBBON = ["#005BAC", "#00A651", "#F4C430"];
 
 export default function Loading() {
+  const reduceMotion = useReducedMotion();
+  const [slow, setSlow] = useState(false);
+
+  // Kalau koneksi lambat, kasih tahu pengguna bahwa halaman masih diproses.
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), 4000);
+    return () => clearTimeout(timer);
+  }, []);
+
   return (
-    <main className="fixed inset-0 z-50 flex items-center justify-center overflow-hidden bg-slate-50/95 backdrop-blur-xs">
-      
-      {/* Dynamic Ambient Background Glow (Warna Hex Langsung & Ringan) */}
-      <motion.div
-        animate={{
-          scale: [1, 1.15, 1],
-          opacity: [0.2, 0.4, 0.2],
-        }}
-        transition={{
-          repeat: Infinity,
-          duration: 3.5,
-          ease: "easeInOut",
-        }}
-        className="absolute -left-20 -top-20 h-80 w-80 rounded-full bg-ipm-blue/20 blur-3xl transform-gpu pointer-events-none"
-      />
-      <motion.div
-        animate={{
-          scale: [1.15, 1, 1.15],
-          opacity: [0.2, 0.4, 0.2],
-        }}
-        transition={{
-          repeat: Infinity,
-          duration: 3.5,
-          ease: "easeInOut",
-          delay: 1.75,
-        }}
-        className="absolute -right-20 -bottom-20 h-80 w-80 rounded-full bg-ipm-green/20 blur-3xl transform-gpu pointer-events-none"
-      />
+    <main className="fixed inset-0 z-50 flex items-center justify-center bg-slate-50 px-4">
+      <div role="status" aria-live="polite">
+        <span className="sr-only">Memuat halaman</span>
 
-      {/* Main Container */}
-      <div className="relative z-10 flex flex-col items-center px-4">
-        
-        {/* Logo Container dengan Aura Pulsing Warna-warni */}
-        <div className="relative flex items-center justify-center">
-          {/* Outer Pulsing Ring */}
+        {/* Jeda 150ms: navigasi yang cepat tidak memunculkan kedipan layar loading. */}
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          transition={{ duration: 0.3, delay: 0.15 }}
+          className="flex flex-col items-center"
+        >
           <motion.div
-            animate={{
-              scale: [0.95, 1.12, 0.95],
-              opacity: [0.4, 0.8, 0.4],
-            }}
-            transition={{
-              repeat: Infinity,
-              duration: 2,
-              ease: "easeInOut",
-            }}
-            className="absolute h-32 w-32 rounded-3xl bg-linear-to-tr from-[#005BAC]/30 via-[#00A651]/30 to-[#F4C430]/30 blur-md"
-          />
-
-          {/* Frame Utama Logo */}
-          <motion.div
-            initial={{ opacity: 0, scale: 0.8 }}
-            animate={{ opacity: 1, scale: 1 }}
-            transition={{
-              duration: 0.4,
-              ease: [0.16, 1, 0.3, 1],
-            }}
-            className="relative flex h-28 w-28 items-center justify-center rounded-3xl border border-slate-200/80 bg-white p-3 shadow-xl shadow-slate-200/60"
+            initial={reduceMotion ? false : { opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.6, delay: 0.15, ease: EASE }}
           >
             <Image
               src="/logo/logo-ipm.png"
               alt="Logo IPM"
-              width={85}
-              height={85}
+              width={88}
+              height={88}
               priority
               className="object-contain"
             />
           </motion.div>
-        </div>
 
-        {/* Circular Spinner Warna-Warni (Biru & Hijau IPM) */}
-        <div className="relative mt-7 flex items-center justify-center">
-          <motion.div
-            animate={{ rotate: 360 }}
-            transition={{
-              repeat: Infinity,
-              duration: 0.8,
-              ease: "linear",
-            }}
-            className="h-10 w-10 rounded-full border-3 border-slate-200 border-t-ipm-blue border-r-ipm-green shadow-2xs"
-          />
-        </div>
+          {/* Pita tiga warna yang bergeser tanpa putus */}
+          <div
+            aria-hidden="true"
+            className="mt-8 h-1 w-24 overflow-hidden rounded-full bg-slate-200"
+          >
+            <motion.div
+              className="flex h-full w-[200%]"
+              animate={reduceMotion ? undefined : { x: ["0%", "-50%"] }}
+              transition={{ repeat: Infinity, duration: 1.5, ease: "linear" }}
+            >
+              {[...RIBBON, ...RIBBON].map((color, i) => (
+                <span
+                  key={i}
+                  className="h-full flex-1"
+                  style={{ backgroundColor: color }}
+                />
+              ))}
+            </motion.div>
+          </div>
 
-        {/* Status Loading Text */}
-        <motion.p
-          animate={{ opacity: [0.5, 1, 0.5] }}
-          transition={{ repeat: Infinity, duration: 1.5 }}
-          className="mt-3.5 text-xs font-bold tracking-wide text-slate-600"
-        >
-          Memuat halaman...
-        </motion.p>
+          {/* Tinggi tetap supaya layout tidak bergeser saat teks muncul */}
+          <div className="mt-4 h-5">
+            <motion.p
+              initial={false}
+              animate={{ opacity: slow ? 1 : 0, y: slow ? 0 : 4 }}
+              transition={{ duration: 0.4, ease: EASE }}
+              className="text-center text-sm text-slate-600"
+            >
+              Masih memuat, koneksi sedang lambat.
+            </motion.p>
+          </div>
+        </motion.div>
       </div>
     </main>
   );

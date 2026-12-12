@@ -129,7 +129,7 @@ export default function Hero() {
           {/* Pengganti drop-shadow filter: bayangan lantai statis */}
           <div className="absolute inset-x-[10%] bottom-0 h-1/3 bg-[radial-gradient(ellipse_at_bottom,rgba(0,0,0,0.4),transparent_70%)]" />
           <Image
-            src="/anggota/bph/rendy-rafif-santoso.png"
+            src="/anggota/bph/rendy-rafif-santoso.webp"
             alt="Ketua Umum PR IPM SMK Muhammadiyah 2 Cileungsi"
             fill
             sizes="55vw"
