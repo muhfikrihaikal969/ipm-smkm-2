@@ -6,24 +6,25 @@ import { useRouter } from "next/navigation";
 import {
   ArrowLeft, Plus, KeyRound, CheckCircle2, AlertCircle, X, Loader2, UserPlus, BellRing,
   Timer, Hourglass, AlertTriangle, Search, Trash2, Copy, Download, Share2, Printer,
-  MessageCircle, Maximize2, ChevronDown, ClipboardList, Radio, Users, Pencil, MapPin, Crosshair, ExternalLink,
+  MessageCircle, Maximize2, ChevronDown, ClipboardList, Radio, Users, Pencil, MapPin, Crosshair, ExternalLink, Briefcase, CalendarClock,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 
 /* ---------- Tipe ---------- */
-type MetodePresensi = "gps" | "hybrid" | "kiosk";
+type KategoriIzin = "umum" | "pkl";
 type Status = "hadir" | "izin" | "sakit";
 type ModeLokasi = "sekolah" | "kustom" | "tanpa";
 type Sesi = {
-  id: string; nama_kegiatan: string; kode_akses: string; waktu_buka: string; waktu_tutup: string; is_active: boolean; metode?: MetodePresensi;
+  id: string; nama_kegiatan: string; kode_akses: string; waktu_buka: string; waktu_tutup: string; is_active: boolean;
   mode_lokasi?: ModeLokasi; lokasi_nama?: string | null; lokasi_lat?: number | null; lokasi_lng?: number | null; radius_m?: number | null;
   lokasi_akurasi?: number | null; lokasi_ditandai_at?: string | null;
 };
 type Titik = { lat: number; lng: number; acc: number };
 type Anggota = { id: string; nama: string; bidang: string };
 type RekapRow = { anggota_id: string; nama: string; bidang: string; total_hadir: number; total_izin: number; total_sakit: number };
-type LogDetail = { id: string; sesi_id: string; anggota_id: string; status: Status; keterangan: string | null; waktu_absen: string; created_at?: string; anggota?: { nama: string; bidang: string } };
-type Row = { key: string; anggotaId: string; nama: string; bidang: string; status: Status | "belum"; waktu?: string; ket?: string | null };
+type LogDetail = { id: string; sesi_id: string; anggota_id: string; status: Status; keterangan: string | null; waktu_absen: string; created_at?: string; kategori_izin?: KategoriIzin | null; izin_id?: string | null; anggota?: { nama: string; bidang: string } };
+type IzinBerlaku = { id: string; anggota_id: string; kategori: KategoriIzin; alasan: string; mulai_at: string; sampai_at: string };
+type Row = { key: string; anggotaId: string; nama: string; bidang: string; status: Status | "belum"; waktu?: string; ket?: string | null; kategori?: KategoriIzin | null; izinId?: string | null };
 type Filter = "semua" | Status | "belum";
 type Toast = { type: "success" | "error" | "masuk"; message: string; sub?: string };
 
@@ -34,11 +35,7 @@ const STATUS: Record<Status | "belum", { label: string; chip: string; bar: strin
   sakit: { label: "Sakit", chip: "bg-ipm-yellow/30 text-[#7a5a00]", bar: "bg-ipm-yellow", text: "text-[#8a6500]" },
   belum: { label: "Belum absen", chip: "bg-slate-100 text-ink-secondary", bar: "bg-slate-200", text: "text-ink-secondary" },
 };
-const METODE: { v: MetodePresensi; label: string; note: string }[] = [
-  { v: "gps", label: "GPS mandiri", note: "Lokasi + kode akses" },
-  { v: "hybrid", label: "Hybrid", note: "GPS + kiosk NFC" },
-  { v: "kiosk", label: "Kiosk", note: "NFC & kamera" },
-];
+const KATEGORI: { v: KategoriIzin; label: string }[] = [{ v: "umum", label: "Izin biasa" }, { v: "pkl", label: "Sedang PKL" }];
 const FOCUS = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ipm-blue";
 const BTN = `inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
 const BTN_PRIMARY = `${BTN} bg-ipm-blue text-white hover:bg-ipm-blue/90`;
@@ -182,7 +179,6 @@ export default function AdminPresensiPage() {
 
   const [namaKegiatan, setNamaKegiatan] = useState("");
   const [durasi, setDurasi] = useState(15);
-  const [metode, setMetode] = useState<MetodePresensi>("gps");
   const [modeLokasi, setModeLokasi] = useState<ModeLokasi>("sekolah");
   const [lokasiNama, setLokasiNama] = useState("");
   const [radiusM, setRadiusM] = useState(300);
@@ -192,12 +188,16 @@ export default function AdminPresensiPage() {
   const [manualSesi, setManualSesi] = useState("");
   const [manualAnggota, setManualAnggota] = useState("");
   const [manualStatus, setManualStatus] = useState<Status>("hadir");
+  const [manualKategori, setManualKategori] = useState<KategoriIzin>("umum");
+  const [izinList, setIzinList] = useState<IzinBerlaku[]>([]);
+  const [izinOpen, setIzinOpen] = useState(false);
 
   const [deleting, setDeleting] = useState<Sesi | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [editing, setEditing] = useState<Row | null>(null);
   const [editStatus, setEditStatus] = useState<Status>("hadir");
   const [editKet, setEditKet] = useState("");
+  const [editKategori, setEditKategori] = useState<KategoriIzin>("umum");
   const [saving, setSaving] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [manualPromptId, setManualPromptId] = useState<string | null>(null);
@@ -251,10 +251,11 @@ export default function AdminPresensiPage() {
 
   const loadData = useCallback(async (preferredId: string = "") => {
     const sb = createClient();
-    const [{ data: sesiData }, { data: rekapData }, { data: anggotaData }] = await Promise.all([
+    const [{ data: sesiData }, { data: rekapData }, { data: anggotaData }, { data: izinData }] = await Promise.all([
       sb.from("sesi_presensi").select("*").order("created_at", { ascending: false }),
       sb.from("vw_rekap_presensi").select("*"),
       sb.from("anggota").select("id, nama, bidang").order("nama", { ascending: true }),
+      sb.from("izin_berlaku").select("id, anggota_id, kategori, alasan, mulai_at, sampai_at").is("dibatalkan_at", null).gte("sampai_at", new Date().toISOString()).order("mulai_at", { ascending: true }),
     ]);
     if (sesiData) {
       setSesiList(sesiData as Sesi[]);
@@ -264,6 +265,7 @@ export default function AdminPresensiPage() {
     }
     if (rekapData) setRekapList(rekapData as RekapRow[]);
     if (anggotaData) setAnggotaList(anggotaData as Anggota[]);
+    setIzinList((izinData ?? []) as IzinBerlaku[]);
     setNow(Date.now());
     setLoading(false);
   }, [fetchLog]);
@@ -294,7 +296,8 @@ export default function AdminPresensiPage() {
     const sb = createClient();
     const ch = sb.channel("admin_realtime_presensi")
       .on("postgres_changes", { event: "INSERT", schema: "public", table: "log_presensi" }, (payload) => {
-        const r = payload.new as { anggota_id: string; status: Status; keterangan: string | null };
+        const r = payload.new as { anggota_id: string; status: Status; keterangan: string | null; izin_id?: string | null };
+        if (r.izin_id) { loadData(selectedSesi); return; } // dicatat otomatis dari izin berjangka
         setUnread((n) => n + 1);
         showToast("masuk", anggotaList.find((a) => a.id === r.anggota_id)?.nama ?? "Anggota", `${STATUS[r.status]?.label ?? r.status}${r.keterangan ? `. ${r.keterangan}` : ""}`);
         loadData(selectedSesi);
@@ -351,7 +354,7 @@ export default function AdminPresensiPage() {
   async function handleBuat(e: React.FormEvent) {
     e.preventDefault();
     if (durasi <= 0) return showToast("error", "Durasi sesi minimal 1 menit.");
-    const lokasiMode: ModeLokasi = metode === "kiosk" ? "sekolah" : modeLokasi;
+    const lokasiMode: ModeLokasi = modeLokasi;
     if (lokasiMode === "kustom" && lokasiNama.trim().length < 3) return showToast("error", "Isi nama lokasi rapat, minimal 3 karakter.");
     setSubmitting(true);
     const sb = createClient();
@@ -369,7 +372,7 @@ export default function AdminPresensiPage() {
     const buka = new Date();
     const { data, error } = await sb.from("sesi_presensi").insert([{
       nama_kegiatan: namaKegiatan.trim(), kode_akses: kode, waktu_buka: buka.toISOString(),
-      waktu_tutup: new Date(buka.getTime() + durasi * 60000).toISOString(), is_active: true, metode, ...lokasi,
+      waktu_tutup: new Date(buka.getTime() + durasi * 60000).toISOString(), is_active: true, metode: "gps", ...lokasi,
     }]).select("id").single();
     setSubmitting(false);
     if (error) return showToast("error", `Gagal membuka sesi: ${error.message}`);
@@ -400,8 +403,8 @@ export default function AdminPresensiPage() {
     setManualPromptId(null);
   }
 
-  async function insertLog(sesiId: string, anggotaId: string, status: Status) {
-    const { error } = await createClient().from("log_presensi").insert([{ sesi_id: sesiId, anggota_id: anggotaId, status, keterangan: "Input Manual oleh Admin (Susulan)" }]);
+  async function insertLog(sesiId: string, anggotaId: string, status: Status, kategori: KategoriIzin = "umum") {
+    const { error } = await createClient().from("log_presensi").insert([{ sesi_id: sesiId, anggota_id: anggotaId, status, keterangan: "Input Manual oleh Admin (Susulan)", kategori_izin: status === "izin" ? kategori : null }]);
     if (error) { showToast("error", error.code === "23505" ? "Anggota ini sudah terdata pada sesi tersebut." : `Gagal menyimpan: ${error.message}`); return false; }
     return true;
   }
@@ -410,7 +413,7 @@ export default function AdminPresensiPage() {
     e.preventDefault();
     if (!manualSesi || !manualAnggota) return showToast("error", "Pilih sesi kegiatan dan nama anggota.");
     setSubmitting(true);
-    const ok = await insertLog(manualSesi, manualAnggota, manualStatus);
+    const ok = await insertLog(manualSesi, manualAnggota, manualStatus, manualKategori);
     setSubmitting(false);
     if (ok) { showToast("success", "Presensi susulan berhasil disimpan."); setManualAnggota(""); loadData(selectedSesi); }
   }
@@ -423,13 +426,14 @@ export default function AdminPresensiPage() {
     setEditing(r);
     setEditStatus(r.status === "belum" ? "hadir" : r.status);
     setEditKet(r.ket && !r.ket.startsWith("Input Manual") ? r.ket : "");
+    setEditKategori(r.kategori ?? "umum");
   }
 
   async function handleEditSave() {
     if (!editing) return;
     setSaving(true);
     const { data, error } = await createClient().from("log_presensi")
-      .update({ status: editStatus, keterangan: editKet.trim() || null }).eq("id", editing.key).select("id");
+      .update({ status: editStatus, keterangan: editKet.trim() || null, kategori_izin: editStatus === "izin" ? editKategori : null }).eq("id", editing.key).select("id");
     setSaving(false);
     if (error) return showToast("error", `Gagal mengubah: ${error.message}`);
     if (!data?.length) return showToast("error", "Tidak ada yang berubah. Cek izin (RLS) tabel log_presensi.");
@@ -447,6 +451,18 @@ export default function AdminPresensiPage() {
     if (!data?.length) return showToast("error", "Tidak ada yang terhapus. Cek izin (RLS) tabel log_presensi.");
     setEditing(null);
     showToast("success", "Catatan dihapus. Anggota kembali ke belum absen.");
+    loadData(selectedSesi);
+  }
+
+  async function batalkanIzin(iz: IzinBerlaku) {
+    const sb = createClient();
+    const { data, error } = await sb.from("izin_berlaku").update({ dibatalkan_at: new Date().toISOString() }).eq("id", iz.id).select("id");
+    if (error) return showToast("error", `Gagal membatalkan izin: ${error.message}`);
+    if (!data?.length) return showToast("error", "Tidak ada yang berubah. Cek izin (RLS) tabel izin_berlaku.");
+    // Catatan di sesi yang sedang aktif ikut dilepas; sesi yang sudah selesai dibiarkan sebagai riwayat.
+    const aktif = sesiList.filter((x) => x.is_active).map((x) => x.id);
+    if (aktif.length) await sb.from("log_presensi").delete().eq("izin_id", iz.id).in("sesi_id", aktif);
+    showToast("success", "Izin dibatalkan.", "Anggota kembali wajib absen di sesi berikutnya.");
     loadData(selectedSesi);
   }
 
@@ -477,7 +493,7 @@ export default function AdminPresensiPage() {
     const ids = new Set(logSesiList.map((l) => l.anggota_id));
     const logs = logSesiList.map((l): Row => {
       const m = l.anggota || anggotaMap.get(l.anggota_id);
-      return { key: l.id, anggotaId: l.anggota_id, nama: m?.nama ?? "–", bidang: m?.bidang ?? "–", status: l.status, waktu: l.waktu_absen || l.created_at, ket: l.keterangan };
+      return { key: l.id, anggotaId: l.anggota_id, nama: m?.nama ?? "–", bidang: m?.bidang ?? "–", status: l.status, waktu: l.waktu_absen || l.created_at, ket: l.keterangan, kategori: l.kategori_izin ?? null, izinId: l.izin_id ?? null };
     });
     const missing = anggotaList.filter((a) => !ids.has(a.id)).map((a): Row => ({ key: a.id, anggotaId: a.id, nama: a.nama, bidang: a.bidang, status: "belum" }));
     return [...logs, ...missing];
@@ -485,6 +501,8 @@ export default function AdminPresensiPage() {
 
   const counts = { hadir: 0, izin: 0, sakit: 0, belum: 0 };
   allRows.forEach((r) => { counts[r.status] += 1; });
+  const jumlahPkl = allRows.filter((r) => r.status === "izin" && r.kategori === "pkl").length;
+  const izinSampai = new Map(izinList.map((i) => [i.id, i.sampai_at]));
 
   const q = search.trim().toLowerCase();
   const rows = allRows.filter((r) => (statusFilter === "semua" || r.status === statusFilter) && (!q || r.nama.toLowerCase().includes(q) || r.bidang.toLowerCase().includes(q)));
@@ -509,11 +527,11 @@ export default function AdminPresensiPage() {
       return { title: "Rekap kehadiran keseluruhan", file: `rekap-keseluruhan-${tgl}`, head: ["No", "Nama", "Bidang", "Hadir", "Izin", "Sakit", "Persentase hadir"], body, wa };
     }
     const nama = currentSesi?.nama_kegiatan ?? "Rapat";
-    const body = allRows.map((r, i) => [i + 1, r.nama, r.bidang, STATUS[r.status].label, r.ket ?? "", r.waktu ? fmtTime(r.waktu) : ""]);
+    const body = allRows.map((r, i) => [i + 1, r.nama, r.bidang, r.status === "izin" && r.kategori === "pkl" ? "Izin (Sedang PKL)" : STATUS[r.status].label, r.ket ?? "", r.waktu ? fmtTime(r.waktu) : ""]);
     const lines = [`*Rekap presensi: ${nama}*`, "PR IPM SMK Muhammadiyah 2 Cileungsi", `Hadir ${counts.hadir}, izin ${counts.izin}, sakit ${counts.sakit}, belum absen ${counts.belum}`];
     (["hadir", "izin", "sakit", "belum"] as const).forEach((st) => {
       const list = allRows.filter((r) => r.status === st);
-      if (list.length) lines.push("", `*${STATUS[st].label} (${list.length})*`, ...list.map((r, i) => `${i + 1}. ${r.nama}${st !== "hadir" && st !== "belum" && r.ket && !r.ket.startsWith("Input Manual") ? ` (${r.ket})` : ""}`));
+      if (list.length) lines.push("", `*${STATUS[st].label} (${list.length})*`, ...list.map((r, i) => `${i + 1}. ${r.nama}${r.kategori === "pkl" ? " [PKL]" : ""}${st !== "hadir" && st !== "belum" && r.ket && !r.ket.startsWith("Input Manual") ? ` (${r.ket})` : ""}`));
     });
     return { title: `Rekap presensi: ${nama}`, file: `presensi-${nama.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}-${tgl}`, head: ["No", "Nama", "Bidang", "Status", "Keterangan", "Waktu absen"], body, wa: lines.join("\n") };
   }
@@ -635,13 +653,19 @@ export default function AdminPresensiPage() {
             <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-ipm-blue/10 text-ipm-blue"><Pencil size={20} /></span>
             <div className="min-w-0">
               <h2 id="m-edit" className="text-base font-bold">Ubah presensi</h2>
-              <p className="truncate text-sm text-ink-secondary">{editing.nama}, {editing.bidang}</p>
+              <p className="wrap-break-word text-sm text-ink-secondary">{editing.nama}, {editing.bidang}</p>
             </div>
           </div>
           <div>
             <p className="mb-1.5 text-sm font-medium text-slate-800">Status kehadiran</p>
             <Segmented value={editStatus} onChange={setEditStatus} label="Status kehadiran" options={(["hadir", "izin", "sakit"] as const).map((v) => ({ v, label: STATUS[v].label }))} />
           </div>
+          {editStatus === "izin" && (
+            <div>
+              <p className="mb-1.5 text-sm font-medium text-slate-800">Jenis izin</p>
+              <Segmented value={editKategori} onChange={setEditKategori} label="Jenis izin" options={KATEGORI} />
+            </div>
+          )}
           <Field id="edit-ket" label="Keterangan (opsional)">
             <input id="edit-ket" value={editKet} onChange={(e) => setEditKet(e.target.value)} placeholder="Contoh: izin acara keluarga" className={INPUT} />
           </Field>
@@ -803,7 +827,7 @@ export default function AdminPresensiPage() {
                       <button key={k} type="button" aria-pressed={statusFilter === k} onClick={() => setStatusFilter(statusFilter === k ? "semua" : k)}
                         className={`cursor-pointer rounded-xl border p-3.5 text-left transition ${FOCUS} ${statusFilter === k ? "border-ipm-blue bg-ipm-blue/5 ring-2 ring-ipm-blue/20" : "border-border-subtle hover:border-slate-300"}`}>
                         <span className={`block font-heading text-3xl font-extrabold tabular-nums leading-none ${STATUS[k].text}`}>{counts[k]}</span>
-                        <span className="mt-1.5 block text-sm text-ink-secondary">{STATUS[k].label}</span>
+                        <span className="mt-1.5 block text-sm text-ink-secondary">{STATUS[k].label}{k === "izin" && jumlahPkl > 0 ? <span className="text-xs text-slate-500"> · {jumlahPkl} PKL</span> : null}</span>
                       </button>
                     ))}
                   </div>
@@ -811,6 +835,33 @@ export default function AdminPresensiPage() {
                   <div className="flex h-2.5 overflow-hidden rounded-full bg-slate-100" role="img" aria-label={`${counts.hadir} hadir, ${counts.izin} izin, ${counts.sakit} sakit, ${counts.belum} belum absen`}>
                     {(["hadir", "izin", "sakit"] as const).map((k) => <span key={k} className={`${STATUS[k].bar} transition-[width] duration-500`} style={{ width: `${(counts[k] / Math.max(allRows.length, 1)) * 100}%` }} />)}
                   </div>
+
+                  {izinList.length > 0 && (
+                    <div className="rounded-xl border border-border-subtle">
+                      <button type="button" onClick={() => setIzinOpen((o) => !o)} aria-expanded={izinOpen} className={`flex min-h-12 w-full cursor-pointer items-center gap-3 rounded-xl px-3.5 text-left ${FOCUS}`}>
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-ipm-yellow/30 text-[#7a5a00]"><CalendarClock size={17} aria-hidden="true" /></span>
+                        <span className="min-w-0 flex-1"><span className="block text-sm font-semibold">Izin berjangka aktif ({izinList.length})</span><span className="block text-xs text-slate-500">Anggota di sini tercatat izin otomatis saat sesi dibuka.</span></span>
+                        <ChevronDown size={16} aria-hidden="true" className={`shrink-0 text-slate-400 transition-transform ${izinOpen ? "rotate-180" : ""}`} />
+                      </button>
+                      {izinOpen && (
+                        <ul className="divide-y divide-slate-100 border-t border-slate-100">
+                          {izinList.map((iz) => (
+                            <li key={iz.id} className="px-3.5 py-3 sm:flex sm:items-center sm:gap-3">
+                              <div className="min-w-0 flex-1">
+                                <p className="wrap-break-word text-sm font-semibold leading-snug">{anggotaMap.get(iz.anggota_id)?.nama ?? "–"}</p>
+                                <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+                                  <span className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold ${STATUS.izin.chip}`}>{iz.kategori === "pkl" ? <><Briefcase size={12} aria-hidden="true" /> Sedang PKL</> : "Izin biasa"}</span>
+                                  <span className="tabular-nums">{fmtDate(iz.mulai_at)} – {fmtDate(iz.sampai_at)}</span>
+                                </p>
+                                <p className="mt-0.5 wrap-break-word text-xs text-ink-secondary">{iz.alasan}</p>
+                              </div>
+                              <button type="button" onClick={() => batalkanIzin(iz)} className={`${BTN} mt-2.5 w-full border border-rose-200 px-3 text-rose-700 hover:bg-rose-50 sm:mt-0 sm:w-auto`}>Batalkan izin</button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
 
                   <SearchBox value={search} onChange={setSearch} placeholder="Cari nama atau bidang…" />
 
@@ -821,30 +872,33 @@ export default function AdminPresensiPage() {
                   ) : (
                     <ul className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-border-subtle">
                       {rows.map((r) => (
-                        <li key={r.key} className="flex items-center gap-3 px-3.5 py-3">
-                          <span aria-hidden="true" className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-bold ${STATUS[r.status].chip}`}>{r.nama.charAt(0).toUpperCase()}</span>
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm font-semibold">{r.nama}</p>
-                            <p className="truncate text-xs text-slate-500">{r.bidang}</p>
-                            {r.ket && !r.ket.startsWith("Input Manual") && <p className="mt-0.5 line-clamp-2 wrap-break-word text-xs text-ink-secondary">{r.ket}</p>}
+                        <li key={r.key} className="px-3.5 py-3 sm:flex sm:items-center sm:gap-3">
+                          <div className="flex min-w-0 flex-1 items-start gap-3">
+                            <span aria-hidden="true" className={`mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-bold ${STATUS[r.status].chip}`}>{r.nama.charAt(0).toUpperCase()}</span>
+                            <div className="min-w-0 flex-1">
+                              <p className="wrap-break-word text-sm font-semibold leading-snug">{r.nama}</p>
+                              <p className="wrap-break-word text-xs text-slate-500">{r.bidang}</p>
+                              {r.ket && !r.ket.startsWith("Input Manual") && <p className="mt-0.5 wrap-break-word text-xs text-ink-secondary">{r.ket}</p>}
+                              {r.status === "izin" && r.izinId && izinSampai.get(r.izinId) && <p className="mt-0.5 text-xs text-slate-500">Izin berjangka sampai {fmtDate(izinSampai.get(r.izinId)!)}</p>}
+                            </div>
                           </div>
                           {r.status === "belum" ? (
-                            <div className="flex shrink-0 gap-1" role="group" aria-label={`Catat ${r.nama}`}>
+                            <div className="mt-2.5 grid grid-cols-3 gap-2 ps-13 sm:mt-0 sm:flex sm:shrink-0 sm:gap-1 sm:ps-0" role="group" aria-label={`Catat ${r.nama}`}>
                               {(["hadir", "izin", "sakit"] as const).map((st) => (
                                 <button key={st} type="button" onClick={() => quickMark(r.anggotaId, st)} aria-label={`Tandai ${r.nama} ${STATUS[st].label.toLowerCase()}`}
-                                  className={`min-h-10 min-w-10 cursor-pointer rounded-lg border border-slate-300 px-2 text-xs font-semibold text-slate-700 hover:border-ipm-blue hover:bg-ipm-blue hover:text-white sm:px-3 ${FOCUS}`}>
-                                  <span className="sm:hidden">{STATUS[st].label[0]}</span><span className="hidden sm:inline">{STATUS[st].label}</span>
+                                  className={`min-h-11 cursor-pointer rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-700 hover:border-ipm-blue hover:bg-ipm-blue hover:text-white sm:min-h-10 ${FOCUS}`}>
+                                  {STATUS[st].label}
                                 </button>
                               ))}
                             </div>
                           ) : (
-                            <div className="flex shrink-0 items-center gap-1">
-                              <div className="text-right">
-                                <span className={`inline-block rounded-md px-2 py-0.5 text-xs font-semibold ${STATUS[r.status].chip}`}>{STATUS[r.status].label}</span>
-                                <p className="mt-1 text-xs tabular-nums text-slate-500">{fmtTime(r.waktu)} WIB</p>
+                            <div className="mt-2 flex items-center justify-between gap-2 ps-13 sm:mt-0 sm:shrink-0 sm:justify-end sm:ps-0">
+                              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 sm:flex-col sm:items-end sm:gap-y-0">
+                                <span className={`inline-block rounded-md px-2 py-0.5 text-xs font-semibold ${STATUS[r.status].chip}`}>{STATUS[r.status].label}{r.status === "izin" && r.kategori === "pkl" ? " · PKL" : ""}</span>
+                                <p className="text-xs tabular-nums text-slate-500 sm:mt-1">{fmtTime(r.waktu)} WIB</p>
                               </div>
                               <button type="button" onClick={() => openEdit(r)} aria-label={`Ubah presensi ${r.nama}`} title="Ubah atau hapus catatan"
-                                className={`flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-ipm-blue ${FOCUS}`}><Pencil size={16} aria-hidden="true" /></button>
+                                className={`flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-ipm-blue sm:h-10 sm:w-10 ${FOCUS}`}><Pencil size={16} aria-hidden="true" /></button>
                             </div>
                           )}
                         </li>
@@ -872,7 +926,7 @@ export default function AdminPresensiPage() {
                     {rekapRows.map((r, i) => (
                       <li key={r.anggota_id} className="grid grid-cols-[2rem_1fr] gap-x-3 gap-y-2 px-3.5 py-3 sm:grid-cols-[2rem_1fr_14rem_auto] sm:items-center">
                         <span className="pt-0.5 text-sm tabular-nums text-slate-400 sm:pt-0">{i + 1}</span>
-                        <div className="min-w-0"><p className="truncate text-sm font-semibold">{r.nama}</p><p className="truncate text-xs text-slate-500">{r.bidang}</p></div>
+                        <div className="min-w-0"><p className="wrap-break-word text-sm font-semibold leading-snug">{r.nama}</p><p className="wrap-break-word text-xs text-slate-500">{r.bidang}</p></div>
                         <div className="col-start-2 flex items-center gap-2.5 sm:col-start-auto">
                           <div className="h-2 flex-1 overflow-hidden rounded-full bg-slate-100"><div className={`h-full rounded-full ${pct(r) >= 75 ? "bg-ipm-green" : pct(r) >= 50 ? "bg-ipm-yellow" : "bg-rose-500"}`} style={{ width: `${pct(r)}%` }} /></div>
                           <span className="w-10 text-right text-sm font-bold tabular-nums">{pct(r)}%</span>
@@ -901,19 +955,6 @@ export default function AdminPresensiPage() {
                 <Field id="nama-kegiatan" label="Nama kegiatan">
                   <input id="nama-kegiatan" required placeholder="Contoh: Rapat evaluasi bidang" value={namaKegiatan} onChange={(e) => setNamaKegiatan(e.target.value)} className={INPUT} />
                 </Field>
-                <fieldset>
-                  <legend className="mb-1.5 text-sm font-medium text-slate-800">Metode verifikasi</legend>
-                  <div className="grid gap-2">
-                    {METODE.map((m) => (
-                      <label key={m.v} className={`flex min-h-12 cursor-pointer items-center gap-3 rounded-lg border px-3.5 py-2 has-focus-visible:outline-2 has-focus-visible:outline-ipm-blue ${metode === m.v ? "border-ipm-blue bg-ipm-blue/5" : "border-slate-300 hover:bg-slate-50"}`}>
-                        <input type="radio" name="metode" value={m.v} checked={metode === m.v} onChange={() => setMetode(m.v)} className="accent-ipm-blue" />
-                        <span className="text-sm font-semibold">{m.label}</span>
-                        <span className="ml-auto text-xs text-slate-500">{m.note}</span>
-                      </label>
-                    ))}
-                  </div>
-                </fieldset>
-                {metode !== "kiosk" && (
                   <fieldset>
                     <legend className="mb-1.5 text-sm font-medium text-slate-800">Lokasi presensi</legend>
                     <div className="grid gap-2">
@@ -952,7 +993,6 @@ export default function AdminPresensiPage() {
                       </div>
                     )}
                   </fieldset>
-                )}
                 <Field id="durasi" label="Durasi sesi (menit)">
                   <div className="mb-2 grid grid-cols-4 gap-2">
                     {[15, 30, 60, 90].map((m) => (
@@ -977,11 +1017,10 @@ export default function AdminPresensiPage() {
                     <li key={s.id} className={`rounded-xl border p-3.5 ${s.is_active ? "border-ipm-green/40 bg-ipm-green/5" : "border-border-subtle"}`}>
                       <div className="flex flex-wrap items-center gap-2">
                         <span className={`rounded-md px-2 py-0.5 text-xs font-semibold ${s.is_active ? "bg-[#00843f] text-white" : "bg-slate-100 text-ink-secondary"}`}>{s.is_active ? "Aktif" : "Selesai"}</span>
-                        <span className="rounded-md border border-border-subtle bg-white px-2 py-0.5 text-xs font-medium text-ink-secondary">{METODE.find((m) => m.v === (s.metode || "gps"))?.label}</span>
                         <span className="text-xs tabular-nums text-slate-500">{fmtDate(s.waktu_buka)}, {fmtTime(s.waktu_buka)}–{fmtTime(s.waktu_tutup)}</span>
                       </div>
                       <h3 className="mt-1.5 wrap-break-word text-[15px] font-semibold">{s.nama_kegiatan}</h3>
-                      {(s.metode ?? "gps") !== "kiosk" && <div className="mt-2"><LokasiBar s={s} dark={false} busy={marking === s.id} onMark={() => tandaiLokasi(s)} /></div>}
+                      <div className="mt-2"><LokasiBar s={s} dark={false} busy={marking === s.id} onMark={() => tandaiLokasi(s)} /></div>
                       <div className="mt-3 flex flex-wrap items-center gap-2">
                         <button type="button" onClick={() => { pickSesi(s.id); setActiveTab("rekap"); setSubTab("per_sesi"); }} className={`${BTN_LINE} min-h-10 px-3`}><ClipboardList size={15} aria-hidden="true" /> Lihat kehadiran</button>
                         {s.is_active && <button type="button" onClick={() => handleTutup(s.id)} className={`${BTN_LINE} min-h-10 px-3`}>Tutup</button>}
@@ -1017,6 +1056,12 @@ export default function AdminPresensiPage() {
                 <p className="mb-1.5 text-sm font-medium text-slate-800">Status kehadiran</p>
                 <Segmented value={manualStatus} onChange={setManualStatus} label="Status kehadiran" options={(["hadir", "izin", "sakit"] as const).map((v) => ({ v, label: STATUS[v].label }))} />
               </div>
+              {manualStatus === "izin" && (
+                <div>
+                  <p className="mb-1.5 text-sm font-medium text-slate-800">Jenis izin</p>
+                  <Segmented value={manualKategori} onChange={setManualKategori} label="Jenis izin" options={KATEGORI} />
+                </div>
+              )}
               <button type="submit" disabled={submitting} className={`${BTN_PRIMARY} w-full`}>{submitting ? "Menyimpan…" : "Simpan presensi susulan"}</button>
             </form>
           </section>

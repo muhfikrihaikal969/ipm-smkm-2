@@ -34,6 +34,10 @@ export default function BidangPage({ params }: Props) {
 
   // Jika slug bidang tidak ada di data organisasi, baru return 404
   if (!bidang) return notFound();
+  if (!bidang) {
+  console.log("slug diminta:", slug, "| slug tersedia:", organisasi.bidang.map((b) => b.slug));
+  return notFound();
+}
 
   // Ambil info tambahan jika ada, kalau belum ada fallback ke bidang.tugas
   const info = bidangInfo[slug as keyof typeof bidangInfo];

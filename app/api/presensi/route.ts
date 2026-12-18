@@ -53,6 +53,13 @@ export async function POST(request: Request) {
       );
     }
 
+    if (status === "sakit" && (keterangan?.trim().length ?? 0) < 3) {
+      return NextResponse.json(
+        { error: "Tuliskan alasan sakit minimal 3 karakter." },
+        { status: 400 }
+      );
+    }
+
     if (status === "hadir") {
       if (!kodeAkses || !/^\d{6}$/.test(kodeAkses.trim())) {
         return NextResponse.json(
@@ -78,6 +85,24 @@ export async function POST(request: Request) {
     const supabase = createClient(supabaseUrl, supabaseKey, {
       auth: { persistSession: false },
     });
+
+    // Anggota yang sedang dalam masa izin berjangka tidak perlu (dan tidak boleh) absen hadir.
+    // Dicek di server supaya tidak bisa dilewati dari browser.
+    if (status === "hadir") {
+      const { data: izin } = await supabase.rpc("cek_izin_aktif", { p_anggota_id: anggotaId });
+      const aktif = izin as { aktif?: boolean; sampai_at?: string } | null;
+      if (aktif?.aktif) {
+        const sampai = aktif.sampai_at
+          ? new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short", timeZone: "Asia/Jakarta" }).format(
+              new Date(aktif.sampai_at)
+            )
+          : "";
+        return NextResponse.json(
+          { error: `Kamu tercatat izin${sampai ? ` sampai ${sampai}` : ""}. Tidak perlu absen hadir.` },
+          { status: 400 }
+        );
+      }
+    }
 
     // Mode lokasi ditentukan sesi di database, bukan client.
     // "tanpa" = hanya kode akses, GPS tidak diwajibkan.

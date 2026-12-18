@@ -1,84 +1,58 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Image from "next/image";
-import { motion, useReducedMotion } from "framer-motion";
+import LoaderMark, { LOADER_BG } from "@/components/layout/LoaderMark";
 
-const EASE = [0.16, 1, 0.3, 1] as const;
-
-// Warna identitas IPM: biru, hijau, kuning.
-const RIBBON = ["#005BAC", "#00A651", "#F4C430"];
-
+// Loader saat pindah halaman. Tampilannya sama dengan BootLoader.
 export default function Loading() {
-  const reduceMotion = useReducedMotion();
   const [slow, setSlow] = useState(false);
 
-  // Kalau koneksi lambat, kasih tahu pengguna bahwa halaman masih diproses.
+  // Koneksi lambat: kasih tahu pengguna bahwa halaman masih diproses.
   useEffect(() => {
     const timer = setTimeout(() => setSlow(true), 4000);
     return () => clearTimeout(timer);
   }, []);
 
   return (
-    <main className="fixed inset-0 z-50 flex items-center justify-center bg-slate-50 px-4">
-      <div role="status" aria-live="polite">
-        <span className="sr-only">Memuat halaman</span>
+    <div
+      role="status"
+      aria-live="polite"
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 50,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        background: LOADER_BG,
+        // Jeda 200ms: navigasi cepat tidak memunculkan kedipan layar loading.
+        animation: "lm-fadein .3s ease .2s both",
+      }}
+    >
+      <span
+        style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0 0 0 0)" }}
+      >
+        Memuat halaman
+      </span>
 
-        {/* Jeda 150ms: navigasi yang cepat tidak memunculkan kedipan layar loading. */}
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ duration: 0.3, delay: 0.15 }}
-          className="flex flex-col items-center"
-        >
-          <motion.div
-            initial={reduceMotion ? false : { opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.6, delay: 0.15, ease: EASE }}
+      <LoaderMark>
+        {/* Tinggi tetap supaya layout tidak bergeser saat teks muncul */}
+        <div style={{ marginTop: 24, height: 20 }}>
+          <p
+            style={{
+              margin: 0,
+              textAlign: "center",
+              fontSize: 14,
+              color: "rgba(255,255,255,.85)",
+              opacity: slow ? 1 : 0,
+              transform: slow ? "none" : "translateY(4px)",
+              transition: "opacity .4s ease, transform .4s ease",
+            }}
           >
-            <Image
-              src="/logo/logo-ipm.png"
-              alt="Logo IPM"
-              width={88}
-              height={88}
-              priority
-              className="object-contain"
-            />
-          </motion.div>
-
-          {/* Pita tiga warna yang bergeser tanpa putus */}
-          <div
-            aria-hidden="true"
-            className="mt-8 h-1 w-24 overflow-hidden rounded-full bg-slate-200"
-          >
-            <motion.div
-              className="flex h-full w-[200%]"
-              animate={reduceMotion ? undefined : { x: ["0%", "-50%"] }}
-              transition={{ repeat: Infinity, duration: 1.5, ease: "linear" }}
-            >
-              {[...RIBBON, ...RIBBON].map((color, i) => (
-                <span
-                  key={i}
-                  className="h-full flex-1"
-                  style={{ backgroundColor: color }}
-                />
-              ))}
-            </motion.div>
-          </div>
-
-          {/* Tinggi tetap supaya layout tidak bergeser saat teks muncul */}
-          <div className="mt-4 h-5">
-            <motion.p
-              initial={false}
-              animate={{ opacity: slow ? 1 : 0, y: slow ? 0 : 4 }}
-              transition={{ duration: 0.4, ease: EASE }}
-              className="text-center text-sm text-slate-600"
-            >
-              Masih memuat, koneksi sedang lambat.
-            </motion.p>
-          </div>
-        </motion.div>
-      </div>
-    </main>
+            Masih memuat, koneksi sedang lambat.
+          </p>
+        </div>
+      </LoaderMark>
+    </div>
   );
 }

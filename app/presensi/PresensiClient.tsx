@@ -12,7 +12,9 @@ import {
   Loader2,
   ShieldCheck,
   CalendarCheck2,
-  MonitorCheck,
+  Briefcase,
+  CalendarX2,
+  CalendarClock,
   Lock,
   RefreshCw,
   ChevronDown,
@@ -54,7 +56,6 @@ type SesiAktif = LokasiSesi & {
   id: string;
   nama_kegiatan: string;
   waktu_tutup: string;
-  metode: "gps" | "hybrid" | "kiosk";
 };
 
 type Titik = { lat: number; lng: number };
@@ -68,6 +69,30 @@ type GpsReading = {
 
 type Zone = "idle" | "in" | "out" | "expired";
 
+type KategoriIzin = "umum" | "pkl";
+type Cakupan = "sesi" | "tanggal";
+type IzinAktif = { kategori: KategoriIzin; sampaiAt: string };
+
+// Batas hari per jenis izin. Server (ajukan_izin) memakai angka yang sama dan tetap penentu akhir.
+const MAKS_HARI: Record<KategoriIzin, number> = { umum: 14, pkl: 200 };
+const KATEGORI_IZIN: { v: KategoriIzin; label: string; note: string; icon: typeof Briefcase }[] = [
+  { v: "umum", label: "Izin biasa", note: "Keperluan pribadi atau sekolah", icon: CalendarX2 },
+  { v: "pkl", label: "Sedang PKL", note: "Berlaku selama masa PKL", icon: Briefcase },
+];
+const DURASI_CEPAT: Record<KategoriIzin, { hari: number; label: string }[]> = {
+  umum: [
+    { hari: 1, label: "1 hari" },
+    { hari: 2, label: "2 hari" },
+    { hari: 3, label: "3 hari" },
+    { hari: 7, label: "1 minggu" },
+  ],
+  pkl: [
+    { hari: 30, label: "1 bulan" },
+    { hari: 90, label: "3 bulan" },
+    { hari: 180, label: "6 bulan" },
+  ],
+};
+
 // Sekolah dipakai sebagai lokasi bawaan. Rapat di luar sekolah memakai titik yang
 // ditandai admin per sesi. Server (submit_presensi_aman) tetap penentu akhir.
 const SCHOOL = { lat: -6.4307877443825925, lng: 106.96295062175803, name: "SMK Muhammadiyah 2 Cileungsi" };
@@ -80,12 +105,6 @@ const GPS_FRESHNESS_SECONDS = 90;
 const RADAR_R = 88;
 const RADAR_RANGE_FACTOR = 1.5;
 const FRESH_CIRCUMFERENCE = 2 * Math.PI * 96;
-
-const METODE_LABEL: Record<SesiAktif["metode"], string> = {
-  gps: "GPS",
-  hybrid: "Hybrid",
-  kiosk: "Kiosk",
-};
 
 function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: number) {
   const R = 6371000;
@@ -152,6 +171,34 @@ function formatRemaining(ms: number) {
   return `${s} detik`;
 }
 
+// Tanggal "YYYY-MM-DD" menurut WIB, supaya tidak meleset sehari di UTC.
+function todayWIB() {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date());
+}
+
+function addDays(ymd: string, n: number) {
+  const [y, m, d] = ymd.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+}
+
+function dayCount(from: string, to: string) {
+  const a = Date.parse(`${from}T00:00:00Z`);
+  const b = Date.parse(`${to}T00:00:00Z`);
+  if (Number.isNaN(a) || Number.isNaN(b)) return 0;
+  return Math.round((b - a) / 86400000) + 1;
+}
+
+function fmtTgl(v: string) {
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(`${v}T12:00:00+07:00`) : new Date(v);
+  if (Number.isNaN(d.getTime())) return "-";
+  return new Intl.DateTimeFormat("id-ID", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    timeZone: "Asia/Jakarta",
+  }).format(d);
+}
+
 function useNow(enabled: boolean) {
   const [now, setNow] = useState<number | null>(null);
   useEffect(() => {
@@ -216,6 +263,19 @@ select.ipm-field{appearance:none;-webkit-appearance:none;padding-right:2.75rem;c
 .ipm-seg-thumb[data-status="sakit"]{background:var(--blue)}
 .ipm-seg button{position:relative;z-index:1;min-height:2.75rem;border-radius:12px;font-size:.9375rem;font-weight:700;color:var(--ink-2);cursor:pointer;transition:color .25s}
 .ipm-seg button[aria-pressed="true"]{color:#fff}
+
+/* pilihan izin */
+.ipm-opt{display:flex;align-items:flex-start;gap:.65rem;width:100%;min-height:3.5rem;text-align:left;border-radius:14px;border:1.5px solid var(--line);background:var(--field);padding:.75rem .85rem;cursor:pointer;transition:border-color .2s,background-color .2s,box-shadow .2s,transform .12s}
+.ipm-opt:hover{border-color:var(--muted)}
+.ipm-opt:active{transform:scale(.985)}
+.ipm-opt[aria-pressed="true"]{border-color:var(--amber);background:var(--amber-soft);box-shadow:0 0 0 3px rgba(133,86,10,.12)}
+.ipm-opt-ico{display:grid;place-items:center;flex:none;width:2.25rem;height:2.25rem;border-radius:10px;background:#fff;color:var(--muted);transition:background-color .25s,color .25s}
+.ipm-opt[aria-pressed="true"] .ipm-opt-ico{background:var(--amber);color:#fff}
+.ipm-chip{min-height:2.75rem;padding:0 1rem;border-radius:999px;border:1.5px solid var(--line);background:#fff;font-size:.875rem;font-weight:700;color:var(--ink-2);cursor:pointer;transition:background-color .2s,color .2s,border-color .2s,transform .12s}
+.ipm-chip:hover{border-color:var(--ink)}
+.ipm-chip:active{transform:scale(.97)}
+.ipm-chip[aria-pressed="true"]{background:var(--ink);border-color:var(--ink);color:#fff}
+input[type="date"].ipm-field{min-width:0;font-variant-numeric:tabular-nums}
 
 /* six-digit code */
 .ipm-slot{height:3.5rem;border-radius:14px;border:1.5px solid var(--line);background:var(--field);display:grid;place-items:center;font-size:1.5rem;font-weight:800;transition:border-color .2s,box-shadow .2s,background-color .2s}
@@ -482,6 +542,166 @@ function TicketSkeleton() {
   );
 }
 
+function IzinFields({
+  idp,
+  kategori,
+  onKategori,
+  allowSesi,
+  cakupan,
+  onCakupan,
+  mulai,
+  sampai,
+  onMulai,
+  onSampai,
+  minDate,
+  alasan,
+  onAlasan,
+}: {
+  idp: string;
+  kategori: KategoriIzin;
+  onKategori: (k: KategoriIzin) => void;
+  allowSesi: boolean;
+  cakupan: Cakupan;
+  onCakupan: (c: Cakupan) => void;
+  mulai: string;
+  sampai: string;
+  onMulai: (v: string) => void;
+  onSampai: (v: string) => void;
+  minDate: string;
+  alasan: string;
+  onAlasan: (v: string) => void;
+}) {
+  const pkl = kategori === "pkl";
+  const pakaiRentang = !allowSesi || pkl || cakupan === "tanggal";
+  const maks = MAKS_HARI[kategori];
+  const hari = mulai && sampai ? dayCount(mulai, sampai) : 0;
+  const urut = hari >= 1;
+  const kelebihan = hari > maks;
+
+  return (
+    <div className="space-y-5">
+      <fieldset>
+        <legend className="ipm-label">Jenis izin</legend>
+        <div className="grid grid-cols-1 gap-2.5 min-[380px]:grid-cols-2">
+          {KATEGORI_IZIN.map(({ v, label, note, icon: Icon }) => (
+            <button
+              key={v}
+              type="button"
+              aria-pressed={kategori === v}
+              onClick={() => onKategori(v)}
+              className="ipm-opt ipm-focus"
+            >
+              <span className="ipm-opt-ico">
+                <Icon size={18} aria-hidden="true" />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[0.9375rem] font-bold leading-tight">{label}</span>
+                <span className="ipm-muted mt-0.5 block text-xs leading-snug">{note}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      </fieldset>
+
+      {allowSesi && !pkl && (
+        <fieldset>
+          <legend className="ipm-label">Berlaku untuk</legend>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" aria-pressed={cakupan === "sesi"} onClick={() => onCakupan("sesi")} className="ipm-chip ipm-focus">
+              Rapat ini saja
+            </button>
+            <button type="button" aria-pressed={cakupan === "tanggal"} onClick={() => onCakupan("tanggal")} className="ipm-chip ipm-focus">
+              Beberapa hari
+            </button>
+          </div>
+        </fieldset>
+      )}
+
+      {pakaiRentang && (
+        <div key="rentang" className="ipm-swap space-y-3">
+          <div className="grid grid-cols-1 gap-3 min-[400px]:grid-cols-2">
+            <div>
+              <label htmlFor={`${idp}-mulai`} className="ipm-label">
+                Mulai
+              </label>
+              <input
+                id={`${idp}-mulai`}
+                type="date"
+                min={minDate}
+                value={mulai}
+                onChange={(e) => onMulai(e.target.value)}
+                className="ipm-field ipm-num"
+              />
+            </div>
+            <div>
+              <label htmlFor={`${idp}-sampai`} className="ipm-label">
+                Sampai
+              </label>
+              <input
+                id={`${idp}-sampai`}
+                type="date"
+                min={mulai || minDate}
+                value={sampai}
+                onChange={(e) => onSampai(e.target.value)}
+                className="ipm-field ipm-num"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Pilihan cepat lama izin">
+            {DURASI_CEPAT[kategori].map((d) => (
+              <button
+                key={d.hari}
+                type="button"
+                aria-pressed={!!mulai && sampai === addDays(mulai, d.hari - 1)}
+                onClick={() => mulai && onSampai(addDays(mulai, d.hari - 1))}
+                className="ipm-chip ipm-focus"
+              >
+                {d.label}
+              </button>
+            ))}
+          </div>
+
+          {!urut ? (
+            <p className="text-sm font-semibold" style={{ color: "var(--red)" }} role="alert">
+              Tanggal selesai harus sama dengan atau setelah tanggal mulai.
+            </p>
+          ) : kelebihan ? (
+            <p className="text-sm font-semibold" style={{ color: "var(--red)" }} role="alert">
+              Maksimal {maks} hari untuk jenis izin ini.
+            </p>
+          ) : (
+            <p className="ipm-note">
+              <CalendarClock size={16} className="mt-0.5 shrink-0" style={{ color: "var(--amber)" }} aria-hidden="true" />
+              <span>
+                Berlaku <strong>{fmtTgl(mulai)}</strong> sampai <strong>{fmtTgl(sampai)}</strong> ({hari} hari). Selama itu
+                kamu tercatat izin dan tidak perlu absen lagi.
+              </span>
+            </p>
+          )}
+        </div>
+      )}
+
+      <div>
+        <label htmlFor={`${idp}-alasan`} className="ipm-label">
+          Alasan izin
+        </label>
+        <textarea
+          id={`${idp}-alasan`}
+          rows={3}
+          required
+          maxLength={250}
+          placeholder={pkl ? "Contoh: PKL di PT Maju Jaya, Senin sampai Jumat" : "Tulis alasan izin kamu secara singkat"}
+          value={alasan}
+          onChange={(e) => onAlasan(e.target.value)}
+          className="ipm-field resize-none leading-relaxed"
+        />
+        <p className="ipm-muted ipm-num mt-1.5 text-right text-xs">{alasan.length}/250</p>
+      </div>
+    </div>
+  );
+}
+
 /* ------------------------------------------------------------------ */
 /* Page                                                                */
 /* ------------------------------------------------------------------ */
@@ -502,6 +722,16 @@ export default function PresensiClient() {
   const [gettingLocation, setGettingLocation] = useState(false);
 
   const [lockedMemberName, setLockedMemberName] = useState<string | null>(null);
+
+  // Izin: jenis, cakupan, rentang tanggal (WIB), dan form "izin lebih awal" saat belum ada sesi.
+  const [todayStr] = useState(todayWIB);
+  const [kategoriIzin, setKategoriIzin] = useState<KategoriIzin>("umum");
+  const [cakupan, setCakupan] = useState<Cakupan>("sesi");
+  const [tglMulai, setTglMulai] = useState(todayStr);
+  const [tglSampai, setTglSampai] = useState(todayStr);
+  const [izinMukaOpen, setIzinMukaOpen] = useState(false);
+  const [izinMukaInfo, setIzinMukaInfo] = useState<string | null>(null);
+  const [izinLookup, setIzinLookup] = useState<{ anggotaId: string; data: IzinAktif | null } | null>(null);
 
   const [toast, setToast] = useState<{
     show: boolean;
@@ -562,13 +792,13 @@ export default function PresensiClient() {
 
       const [{ data: dataAnggota }, sesiRes] = await Promise.all([
         supabase.from("anggota").select("id, nama, bidang").order("nama", { ascending: true }),
-        sesiQuery(`id, nama_kegiatan, waktu_tutup, metode, ${LOKASI_COLS}`),
+        sesiQuery(`id, nama_kegiatan, waktu_tutup, ${LOKASI_COLS}`),
       ]);
 
       // Kalau kolom lokasi belum bisa dibaca, jatuh ke query lama (dianggap sesi sekolah).
       let dataSesi = sesiRes.data as Record<string, unknown> | null;
       if (sesiRes.error) {
-        const fallback = await sesiQuery("id, nama_kegiatan, waktu_tutup, metode");
+        const fallback = await sesiQuery("id, nama_kegiatan, waktu_tutup");
         dataSesi = fallback.data as Record<string, unknown> | null;
       }
 
@@ -580,7 +810,6 @@ export default function PresensiClient() {
           id: String(dataSesi.id),
           nama_kegiatan: String(dataSesi.nama_kegiatan),
           waktu_tutup: String(dataSesi.waktu_tutup),
-          metode: (dataSesi.metode as SesiAktif["metode"]) || "gps",
           ...normalizeLokasi(dataSesi),
         };
         setSesiAktif(sesiTyped);
@@ -607,6 +836,38 @@ export default function PresensiClient() {
     }, 1000);
     return () => clearInterval(interval);
   }, [gpsReading]);
+
+  // Cek ke server apakah nama yang dipilih sedang dalam masa izin.
+  useEffect(() => {
+    if (!selectedAnggota) return;
+    const ctrl = new AbortController();
+    fetch(`/api/presensi/izin?anggotaId=${encodeURIComponent(selectedAnggota)}`, { signal: ctrl.signal, cache: "no-store" })
+      .then((r) => r.json())
+      .then((j: { aktif?: boolean; kategori?: KategoriIzin; sampaiAt?: string }) => {
+        setIzinLookup({
+          anggotaId: selectedAnggota,
+          data: j.aktif && j.kategori && j.sampaiAt ? { kategori: j.kategori, sampaiAt: j.sampaiAt } : null,
+        });
+      })
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [selectedAnggota]);
+  const izinAktif = izinLookup && izinLookup.anggotaId === selectedAnggota ? izinLookup.data : null;
+
+  function pilihKategori(k: KategoriIzin) {
+    setKategoriIzin(k);
+    if (k === "pkl") {
+      setCakupan("tanggal");
+      if (tglSampai === tglMulai) setTglSampai(addDays(tglMulai, 29));
+    } else if (dayCount(tglMulai, tglSampai) > MAKS_HARI.umum) {
+      setTglSampai(tglMulai);
+    }
+  }
+
+  function gantiMulai(v: string) {
+    setTglMulai(v);
+    if (v && tglSampai && tglSampai < v) setTglSampai(v);
+  }
 
   const now = useNow(sesiAktif !== null);
 
@@ -747,6 +1008,88 @@ export default function PresensiClient() {
   const remainingMs = hasClose && now !== null ? closeAt - now : null;
   const isClosingSoon = remainingMs !== null && remainingMs > 0 && remainingMs < 5 * 60 * 1000;
 
+  async function submitIzin(inSession: boolean) {
+    if (!selectedAnggota) {
+      showToast("error", "Pilih nama kamu terlebih dahulu.");
+      return;
+    }
+    if (keterangan.trim().length < 3) {
+      showToast("error", "Tuliskan alasan izin minimal 3 karakter.");
+      return;
+    }
+
+    const hanyaSesi = inSession && kategoriIzin === "umum" && cakupan === "sesi";
+    if (!hanyaSesi) {
+      if (!tglMulai || !tglSampai) {
+        showToast("error", "Isi tanggal mulai dan tanggal selesai izin.");
+        return;
+      }
+      if (tglMulai < todayStr) {
+        showToast("error", "Tanggal mulai tidak boleh sebelum hari ini.");
+        return;
+      }
+      if (tglSampai < tglMulai) {
+        showToast("error", "Tanggal selesai harus sama dengan atau setelah tanggal mulai.");
+        return;
+      }
+      if (dayCount(tglMulai, tglSampai) > MAKS_HARI[kategoriIzin]) {
+        showToast("error", `Maksimal ${MAKS_HARI[kategoriIzin]} hari untuk jenis izin ini.`);
+        return;
+      }
+    }
+
+    setLoading(true);
+    try {
+      const response = await fetch("/api/presensi/izin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          anggotaId: selectedAnggota,
+          kategori: kategoriIzin,
+          alasan: keterangan.trim(),
+          hanyaSesi,
+          tanggalMulai: hanyaSesi ? null : tglMulai,
+          tanggalSampai: hanyaSesi ? null : tglSampai,
+          deviceHash: getOrCreateDeviceHash(),
+        }),
+      });
+      const result = (await response.json()) as { ok?: boolean; error?: string; tercatatDiSesi?: boolean };
+
+      if (!response.ok || !result.ok) {
+        setLoading(false);
+        showToast("error", result.error || "Pengajuan izin gagal diproses.");
+        return;
+      }
+
+      const member = anggotaList.find((a) => a.id === selectedAnggota);
+      const memberLabel = member ? `${member.nama} (${member.bidang})` : "Pengurus";
+      if (sesiAktif && result.tercatatDiSesi) {
+        localStorage.setItem(`ipm_presensi_done_${sesiAktif.id}`, memberLabel);
+        setLockedMemberName(memberLabel);
+      }
+
+      const pesan = hanyaSesi
+        ? "Pengajuan izin berhasil dikirim."
+        : `Izin tercatat sampai ${fmtTgl(tglSampai)}. Kamu tidak perlu absen lagi selama itu.`;
+      showToast("success", pesan);
+      if (!inSession) {
+        setIzinMukaInfo(`${member ? member.nama : "Izin"}: ${pesan}`);
+        setIzinMukaOpen(false);
+      }
+
+      setLoading(false);
+      setSelectedAnggota("");
+      setKeterangan("");
+      setKategoriIzin("umum");
+      setCakupan("sesi");
+      setTglMulai(todayStr);
+      setTglSampai(todayStr);
+    } catch {
+      setLoading(false);
+      showToast("error", "Koneksi terputus. Periksa jaringan internet kamu.");
+    }
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
 
@@ -762,6 +1105,16 @@ export default function PresensiClient() {
 
     if (!selectedAnggota) {
       showToast("error", "Pilih nama kamu terlebih dahulu.");
+      return;
+    }
+
+    if (status === "izin") {
+      await submitIzin(true);
+      return;
+    }
+
+    if (status === "hadir" && izinAktif) {
+      showToast("error", `Kamu tercatat izin sampai ${fmtTgl(izinAktif.sampaiAt)}. Tidak perlu absen.`);
       return;
     }
 
@@ -867,6 +1220,134 @@ export default function PresensiClient() {
   const statusIndex = status === "hadir" ? 0 : status === "izin" ? 1 : 2;
   const alasanLabel = status === "izin" ? "izin" : "sakit";
 
+  const namaSelect = (id: string) => (
+    <div>
+      <label htmlFor={id} className="ipm-label">
+        Nama pengurus
+      </label>
+      <div className="relative">
+        <select id={id} value={selectedAnggota} onChange={(e) => setSelectedAnggota(e.target.value)} required className="ipm-field">
+          <option value="">Pilih nama kamu</option>
+          {anggotaList.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.nama} ({a.bidang})
+            </option>
+          ))}
+        </select>
+        <ChevronDown
+          size={18}
+          className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2"
+          style={{ color: "var(--muted)" }}
+        />
+      </div>
+    </div>
+  );
+
+  const izinBanner = izinAktif ? (
+    <p className="ipm-note ipm-swap" role="status" style={{ background: "var(--amber-soft)", borderColor: "transparent" }}>
+      {izinAktif.kategori === "pkl" ? (
+        <Briefcase size={16} className="mt-0.5 shrink-0" style={{ color: "var(--amber)" }} />
+      ) : (
+        <CalendarX2 size={16} className="mt-0.5 shrink-0" style={{ color: "var(--amber)" }} />
+      )}
+      <span>
+        <strong>
+          Kamu tercatat izin{izinAktif.kategori === "pkl" ? " (sedang PKL)" : ""} sampai {fmtTgl(izinAktif.sampaiAt)}.
+        </strong>{" "}
+        Selama itu kamu tidak perlu absen. Kalau rencanamu berubah, hubungi admin.
+      </span>
+    </p>
+  ) : null;
+
+  const izinMukaCard = (
+    <section
+      className="ipm-rise mt-4 rounded-[28px] bg-white p-6 shadow-[0_18px_28px_-18px_rgba(13,42,32,0.25)]"
+      style={{ animationDelay: "160ms" }}
+      aria-labelledby="izin-muka-title"
+    >
+      <div className="flex items-start gap-3.5">
+        <div className="ipm-tile shrink-0" style={{ background: "var(--amber-soft)", color: "var(--amber)" }}>
+          <CalendarClock size={22} />
+        </div>
+        <div className="min-w-0">
+          <h2 id="izin-muka-title" className="ipm-display text-lg font-bold leading-snug">
+            Tidak bisa hadir nanti?
+          </h2>
+          <p className="ipm-muted mt-1 text-[0.9375rem] leading-relaxed">
+            Ajukan izin sekarang, tanpa menunggu rapat dibuka. Selama izin berlaku, kamu tidak perlu absen lagi.
+          </p>
+        </div>
+      </div>
+
+      {izinMukaInfo && (
+        <p className="ipm-note ipm-swap mt-4" role="status">
+          <CheckCircle2 size={16} className="mt-0.5 shrink-0" style={{ color: "var(--pine)" }} />
+          <span>{izinMukaInfo}</span>
+        </p>
+      )}
+
+      {!izinMukaOpen ? (
+        <button
+          type="button"
+          onClick={() => {
+            setIzinMukaInfo(null);
+            setIzinMukaOpen(true);
+          }}
+          className="ipm-btn ipm-btn-ghost ipm-focus mt-5"
+        >
+          <CalendarClock size={16} />
+          <span>Ajukan izin lebih awal</span>
+        </button>
+      ) : (
+        <form
+          key="izin-muka"
+          noValidate
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submitIzin(false);
+          }}
+          className="ipm-swap mt-5 space-y-5"
+        >
+          {namaSelect("muka-anggota")}
+          {izinBanner}
+          <IzinFields
+            idp="muka"
+            kategori={kategoriIzin}
+            onKategori={pilihKategori}
+            allowSesi={false}
+            cakupan="tanggal"
+            onCakupan={setCakupan}
+            mulai={tglMulai}
+            sampai={tglSampai}
+            onMulai={gantiMulai}
+            onSampai={setTglSampai}
+            minDate={todayStr}
+            alasan={keterangan}
+            onAlasan={setKeterangan}
+          />
+          <div className="grid gap-2.5">
+            <button type="submit" disabled={loading || !!izinAktif} className="ipm-btn ipm-btn-primary ipm-focus">
+              {loading ? (
+                <>
+                  <Loader2 size={18} className="animate-spin motion-reduce:animate-none" />
+                  <span>Mengirim...</span>
+                </>
+              ) : (
+                <>
+                  <ShieldCheck size={18} />
+                  <span>Kirim pengajuan izin</span>
+                </>
+              )}
+            </button>
+            <button type="button" onClick={() => setIzinMukaOpen(false)} className="ipm-btn-text ipm-focus justify-center">
+              Batal
+            </button>
+          </div>
+        </form>
+      )}
+    </section>
+  );
+
   return (
     <main
       className={`ipm-root ${displayFont.variable} ${bodyFont.variable} min-h-screen px-4 pb-16 pt-16 sm:px-6`}
@@ -933,6 +1414,7 @@ export default function PresensiClient() {
         {loadingInit ? (
           <TicketSkeleton />
         ) : !sesiAktif ? (
+          <>
           <section
             className="ipm-rise rounded-[28px] bg-white p-6 shadow-[0_18px_28px_-18px_rgba(13,42,32,0.25)]"
             style={{ animationDelay: "90ms" }}
@@ -954,6 +1436,8 @@ export default function PresensiClient() {
               <span>Muat ulang</span>
             </button>
           </section>
+          {izinMukaCard}
+          </>
         ) : (
           <article className="ipm-ticket ipm-rise" style={{ animationDelay: "90ms" }}>
             {/* Ticket stub: session info */}
@@ -981,10 +1465,6 @@ export default function PresensiClient() {
                   {sesiAktif.nama_kegiatan}
                 </h2>
                 <dl className="mt-5 flex flex-wrap gap-x-7 gap-y-3 text-sm">
-                  <div>
-                    <dt className="text-white/70">Metode</dt>
-                    <dd className="mt-0.5 font-bold">{METODE_LABEL[sesiAktif.metode]}</dd>
-                  </div>
                   {closeLabel && (
                     <div>
                       <dt className="text-white/70">Ditutup</dt>
@@ -1042,20 +1522,7 @@ export default function PresensiClient() {
 
             {/* Ticket body */}
             <div className="ipm-body rounded-b-[28px] px-6 pb-6 pt-8">
-              {sesiAktif.metode === "kiosk" ? (
-                <div className="ipm-swap text-center">
-                  <div className="ipm-tile mx-auto">
-                    <MonitorCheck size={24} />
-                  </div>
-                  <h3 className="ipm-display mt-4 text-xl font-bold">
-                    Presensi di meja registrasi
-                  </h3>
-                  <p className="ipm-muted mx-auto mt-2 max-w-[34ch] text-[0.9375rem] leading-relaxed">
-                    Sesi ini memakai verifikasi kartu KTA NFC dan kamera di meja panitia. Langsung
-                    menuju meja registrasi.
-                  </p>
-                </div>
-              ) : lockedMemberName ? (
+              {lockedMemberName ? (
                 <div className="ipm-swap text-center">
                   <Stamp />
                   <h3 className="ipm-display mt-5 text-2xl font-bold">Presensi tercatat</h3>
@@ -1069,32 +1536,9 @@ export default function PresensiClient() {
                 </div>
               ) : (
                 <form onSubmit={handleSubmit} noValidate className="space-y-6">
-                  <div>
-                    <label htmlFor="select-anggota" className="ipm-label">
-                      Nama pengurus
-                    </label>
-                    <div className="relative">
-                      <select
-                        id="select-anggota"
-                        value={selectedAnggota}
-                        onChange={(e) => setSelectedAnggota(e.target.value)}
-                        required
-                        className="ipm-field"
-                      >
-                        <option value="">Pilih nama kamu</option>
-                        {anggotaList.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.nama} ({a.bidang})
-                          </option>
-                        ))}
-                      </select>
-                      <ChevronDown
-                        size={18}
-                        className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2"
-                        style={{ color: "var(--muted)" }}
-                      />
-                    </div>
-                  </div>
+                  {namaSelect("select-anggota")}
+
+                  {izinBanner}
 
                   <fieldset>
                     <legend className="ipm-label">Status kehadiran</legend>
@@ -1286,17 +1730,35 @@ export default function PresensiClient() {
                       {codeBlock}
                     </div>
                     )
+                  ) : status === "izin" ? (
+                    <div key="izin" className="ipm-swap">
+                      <IzinFields
+                        idp="izin"
+                        kategori={kategoriIzin}
+                        onKategori={pilihKategori}
+                        allowSesi
+                        cakupan={cakupan}
+                        onCakupan={setCakupan}
+                        mulai={tglMulai}
+                        sampai={tglSampai}
+                        onMulai={gantiMulai}
+                        onSampai={setTglSampai}
+                        minDate={todayStr}
+                        alasan={keterangan}
+                        onAlasan={setKeterangan}
+                      />
+                    </div>
                   ) : (
                     <div key="alasan" className="ipm-swap">
                       <label htmlFor="input-keterangan" className="ipm-label">
-                        Alasan {alasanLabel}
+                        Alasan sakit
                       </label>
                       <textarea
                         id="input-keterangan"
                         rows={4}
                         required
                         maxLength={250}
-                        placeholder={`Tulis alasan ${alasanLabel} kamu secara singkat`}
+                        placeholder="Tulis alasan sakit kamu secara singkat"
                         value={keterangan}
                         onChange={(e) => setKeterangan(e.target.value)}
                         className="ipm-field resize-none leading-relaxed"
@@ -1310,7 +1772,7 @@ export default function PresensiClient() {
                   <button
                     ref={submitRef}
                     type="submit"
-                    disabled={loading || !sesiAktif || (status === "hadir" && waitingMark)}
+                    disabled={loading || !sesiAktif || (status === "hadir" && (waitingMark || !!izinAktif))}
                     className="ipm-btn ipm-btn-primary ipm-focus"
                   >
                     {loading ? (
@@ -1323,7 +1785,9 @@ export default function PresensiClient() {
                         <ShieldCheck size={18} />
                         <span>
                           {status === "hadir"
-                            ? waitingMark
+                            ? izinAktif
+                              ? "Kamu sedang izin"
+                              : waitingMark
                               ? "Menunggu lokasi ditandai"
                               : "Kirim presensi"
                             : `Kirim pengajuan ${alasanLabel}`}

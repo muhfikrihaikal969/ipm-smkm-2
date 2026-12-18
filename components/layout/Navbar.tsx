@@ -146,7 +146,7 @@ function MobileAccordion({
             transition={{ duration: 0.28, ease: EASE }}
             className="overflow-hidden"
           >
-            <div className="ml-[1.375rem] border-l border-slate-200 py-1 pl-3">{children}</div>
+            <div className="ml-5.5 border-l border-slate-200 py-1 pl-3">{children}</div>
           </motion.div>
         )}
       </AnimatePresence>
@@ -326,7 +326,7 @@ export default function Navbar() {
       transition={{ duration: 0.32, ease: EASE }}
       className={`fixed inset-x-0 top-0 z-50 transition-[padding] duration-300 ease-out ${
         isScrolled
-          ? "px-2 pt-2 sm:px-[max(0.5rem,calc((100%_-_72rem)/2))]"
+          ? "px-2 pt-2 sm:px-[max(0.5rem,calc((100%-72rem)/2))]"
           : "px-0 pt-0"
       }`}
     >

@@ -1,201 +1,211 @@
 "use client";
 
 import { FormEvent, useState } from "react";
-import { Eye, EyeOff, LockKeyhole, LogIn, ArrowLeft, CheckCircle2, AlertCircle, X } from "lucide-react";
+import Image from "next/image";
 import Link from "next/link";
+import {
+  Eye, EyeOff, LogIn, ArrowLeft, AlertCircle, CheckCircle2, Loader2, Info,
+  QrCode, Newspaper, MessageSquareText,
+} from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+
+const FOCUS = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ipm-blue";
+const INPUT =
+  "min-h-12 w-full rounded-xl border border-slate-300 bg-white px-4 text-[16px] text-ink-primary outline-none transition placeholder:text-slate-400 focus:border-ipm-blue focus:ring-4 focus:ring-ipm-blue/15 aria-invalid:border-rose-400 sm:text-sm";
+
+const FITUR = [
+  { icon: QrCode, t: "Presensi digital", d: "Buka sesi rapat dan pantau kehadiran langsung." },
+  { icon: Newspaper, t: "Muazine & artikel", d: "Terbitkan berita dan opini kader." },
+  { icon: MessageSquareText, t: "Kritik & saran", d: "Baca aspirasi dari pelajar." },
+];
+
+function friendly(msg: string) {
+  const m = msg.toLowerCase();
+  if (m.includes("invalid login credentials")) return "Email atau kata sandi tidak cocok.";
+  if (m.includes("email not confirmed")) return "Email belum dikonfirmasi. Hubungi Sekretaris Umum.";
+  if (m.includes("rate limit") || m.includes("too many")) return "Terlalu banyak percobaan. Coba lagi beberapa menit lagi.";
+  return msg;
+}
+
+function Brand({ light = false }: { light?: boolean }) {
+  return (
+    <div className="flex items-center gap-3">
+      <Image src="/logo/logoipmsmk2.png" alt="Logo IPM" width={44} height={44} priority className="size-11 object-contain" />
+      <div className={light ? "text-white" : "text-ink-primary"}>
+        <p className="font-heading text-base font-bold leading-tight">PR IPM SMK Muhammadiyah 2</p>
+        <p className={`text-sm ${light ? "text-white/80" : "text-ink-secondary"}`}>Cileungsi</p>
+      </div>
+    </div>
+  );
+}
 
 export default function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [done, setDone] = useState(false);
   const [error, setError] = useState("");
-
-  // Toast Notification
-  const [toast, setToast] = useState<{ show: boolean; type: "success" | "error"; message: string }>({
-    show: false,
-    type: "success",
-    message: "",
-  });
-
-  const showToast = (type: "success" | "error", message: string) => {
-    setToast({ show: true, type, message });
-    setTimeout(() => {
-      setToast((prev) => ({ ...prev, show: false }));
-    }, 4000);
-  };
+  const [caps, setCaps] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
 
   async function handleLogin(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (loading || done) return;
     setLoading(true);
     setError("");
 
-    const supabase = createClient();
-
-    const { data, error: loginError } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
-      password,
-    });
-
-    if (loginError) {
-      const msg = loginError.message.includes("Invalid login credentials")
-        ? "Email atau kata sandi tidak cocok."
-        : loginError.message;
-      setError(msg);
-      showToast("error", msg);
+    try {
+      const { data, error: loginError } = await createClient().auth.signInWithPassword({ email: email.trim(), password });
+      if (loginError) return setError(friendly(loginError.message));
+      if (!data?.session) return setError("Sesi login tidak terbentuk. Coba lagi.");
+      setDone(true);
+      setTimeout(() => { window.location.href = "/admin"; }, 600);
+    } catch {
+      setError("Tidak bisa terhubung ke server. Periksa koneksi internetmu.");
+    } finally {
       setLoading(false);
-      return;
-    }
-
-    if (data?.session) {
-      showToast("success", "Login berhasil! Mengalihkan ke portal...");
-      setTimeout(() => {
-        window.location.href = "/admin";
-      }, 800);
     }
   }
 
   return (
-    <main className="relative flex min-h-screen items-center justify-center overflow-hidden bg-slate-50 px-6 py-12 text-slate-900 font-sans">
-      
-      {/* POP-UP TOAST NOTIFICATION */}
-      {toast.show && (
-        <div className="fixed top-8 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-top-4 duration-300">
-          <div
-            className={`flex items-center gap-3 rounded-2xl px-5 py-3.5 shadow-md border text-xs sm:text-sm font-bold transition-all ${
-              toast.type === "success"
-                ? "bg-emerald-50 border-emerald-200 text-emerald-900"
-                : "bg-rose-50 border-rose-200 text-rose-900"
-            }`}
-          >
-            {toast.type === "success" ? (
-              <CheckCircle2 size={18} className="text-emerald-600 shrink-0" />
-            ) : (
-              <AlertCircle size={18} className="text-rose-600 shrink-0" />
-            )}
-            <span>{toast.message}</span>
-            <button
-              type="button"
-              onClick={() => setToast({ ...toast, show: false })}
-              className="ml-2 p-1 hover:opacity-70 transition cursor-pointer"
-            >
-              <X size={15} />
-            </button>
-          </div>
+    <main className="min-h-svh bg-surface-muted lg:grid lg:grid-cols-[1.05fr_1fr]">
+      {/* Panel merek (desktop) */}
+      <aside className="relative isolate hidden flex-col justify-between overflow-hidden bg-ipm-blue p-12 text-white lg:flex">
+        <div aria-hidden="true" className="absolute inset-0 -z-10 opacity-[0.07] bg-[radial-gradient(#fff_1px,transparent_1px)] bg-size-[20px_20px]" />
+        <div aria-hidden="true" className="absolute -bottom-32 -right-24 -z-10 size-125 rounded-full bg-[radial-gradient(circle,rgba(0,166,81,0.55),transparent_70%)]" />
+        <Brand light />
+
+        <div>
+          <h2 className="max-w-md text-balance text-4xl font-extrabold leading-tight tracking-tight">
+            Satu pintu untuk mengelola website IPM
+          </h2>
+          <ul className="mt-8 space-y-5">
+            {FITUR.map(({ icon: Icon, t, d }) => (
+              <li key={t} className="flex items-start gap-4">
+                <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-white/12 text-ipm-yellow">
+                  <Icon size={20} aria-hidden="true" />
+                </span>
+                <div>
+                  <p className="font-semibold">{t}</p>
+                  <p className="text-sm text-white/80">{d}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
         </div>
-      )}
 
-      {/* Background Glow Soft */}
-      <div className="absolute -left-40 -top-40 h-96 w-96 rounded-full bg-blue-600/10 blur-3xl pointer-events-none" />
-      <div className="absolute -bottom-40 -right-40 h-96 w-96 rounded-full bg-emerald-500/10 blur-3xl pointer-events-none" />
+        <p className="text-sm text-white/70">Akses khusus pengurus. Data tersimpan aman di Supabase.</p>
+      </aside>
 
-      <div className="relative z-10 w-full max-w-md">
-        {/* Back Link */}
-        <Link
-          href="/"
-          className="mb-6 inline-flex items-center gap-2 text-xs font-bold text-slate-500 hover:text-blue-600 transition"
-        >
-          <ArrowLeft size={16} />
-          Kembali ke Website Utama
-        </Link>
+      {/* Form */}
+      <section className="flex min-h-svh items-center justify-center px-5 py-10 sm:px-8 lg:min-h-0">
+        <div className="w-full max-w-md">
+          <Link href="/" className={`mb-8 inline-flex min-h-11 items-center gap-2 rounded-lg text-sm font-medium text-ink-secondary transition-colors hover:text-ipm-blue ${FOCUS}`}>
+            <ArrowLeft size={16} aria-hidden="true" />
+            Kembali ke website utama
+          </Link>
 
-        {/* Card Login */}
-        <div className="rounded-3xl border border-slate-200 bg-white p-7 shadow-xl sm:p-9">
-          {/* Header */}
-          <div className="text-center">
-            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-lg shadow-blue-600/20">
-              <LockKeyhole size={28} />
-            </div>
+          <div className="mb-8 lg:hidden"><Brand /></div>
 
-            <h1 className="mt-5 text-2xl font-black text-slate-900 tracking-tight">
-              Login Pengurus
-            </h1>
+          <h1 className="text-3xl font-extrabold tracking-tight text-ink-primary">Masuk sebagai pengurus</h1>
+          <p className="mt-2 text-base text-ink-secondary">Gunakan akun admin untuk membuka portal pengelolaan.</p>
 
-            <p className="mx-auto mt-2 max-w-sm text-xs text-slate-500 font-medium">
-              Akses khusus Portal Admin PR IPM SMK Muda
-            </p>
-          </div>
-
-          {/* Form */}
-          <form onSubmit={handleLogin} className="mt-8 space-y-5">
-            {/* Email */}
+          <form onSubmit={handleLogin} className="mt-8 space-y-5" noValidate={false}>
             <div>
-              <label className="mb-1.5 block text-xs font-bold text-slate-700">
-                Email
-              </label>
-
+              <label htmlFor="email" className="mb-1.5 block text-sm font-medium text-ink-primary">Email</label>
               <input
+                id="email"
                 type="email"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => { setEmail(e.target.value); if (error) setError(""); }}
                 placeholder="admin@ipmsmkmuda.or.id"
                 autoComplete="email"
+                inputMode="email"
                 required
-                className="w-full rounded-2xl border border-slate-200 bg-slate-50/50 px-4 py-3.5 text-xs font-medium text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:ring-4 focus:ring-blue-600/10"
+                aria-invalid={!!error}
+                aria-describedby={error ? "login-error" : undefined}
+                className={INPUT}
               />
             </div>
 
-            {/* Password */}
             <div>
-              <div className="mb-1.5 flex items-center justify-between">
-                <label className="text-xs font-bold text-slate-700">
-                  Password
-                </label>
-
+              <div className="mb-1.5 flex items-center justify-between gap-3">
+                <label htmlFor="password" className="text-sm font-medium text-ink-primary">Kata sandi</label>
                 <button
                   type="button"
-                  onClick={() => alert("Silakan hubungi Sekretaris Umum untuk mereset kata sandi admin.")}
-                  className="text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer"
+                  onClick={() => setShowHelp((v) => !v)}
+                  aria-expanded={showHelp}
+                  aria-controls="bantuan-sandi"
+                  className={`min-h-9 cursor-pointer rounded px-1 text-sm font-semibold text-ipm-blue hover:underline ${FOCUS}`}
                 >
-                  Lupa password?
+                  Lupa kata sandi?
                 </button>
               </div>
+
+              {showHelp && (
+                <p id="bantuan-sandi" className="mb-3 flex items-start gap-2 rounded-xl border border-ipm-blue/20 bg-ipm-blue/5 p-3 text-sm text-ink-primary">
+                  <Info size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-ipm-blue" />
+                  Hubungi Sekretaris Umum untuk mereset kata sandi admin.
+                </p>
+              )}
 
               <div className="relative">
                 <input
+                  id="password"
                   type={showPassword ? "text" : "password"}
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => { setPassword(e.target.value); if (error) setError(""); }}
+                  onKeyUp={(e) => setCaps(e.getModifierState("CapsLock"))}
+                  onBlur={() => setCaps(false)}
                   placeholder="Masukkan kata sandi"
                   autoComplete="current-password"
                   required
-                  className="w-full rounded-2xl border border-slate-200 bg-slate-50/50 px-4 py-3.5 pr-12 text-xs font-medium text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:ring-4 focus:ring-blue-600/10"
+                  aria-invalid={!!error}
+                  aria-describedby={error ? "login-error" : undefined}
+                  className={`${INPUT} pr-14`}
                 />
-
                 <button
                   type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 rounded-lg p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? "Sembunyikan kata sandi" : "Tampilkan kata sandi"}
+                  aria-pressed={showPassword}
+                  className={`absolute right-1 top-1/2 flex size-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-ink-primary ${FOCUS}`}
                 >
-                  {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                  {showPassword ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
                 </button>
               </div>
+
+              {caps && (
+                <p className="mt-2 flex items-center gap-1.5 text-sm font-medium text-amber-700">
+                  <AlertCircle size={14} aria-hidden="true" /> Caps Lock sedang aktif.
+                </p>
+              )}
             </div>
 
-            {/* Error Inline Message */}
             {error && (
-              <div className="rounded-2xl border border-rose-200 bg-rose-50 p-3.5 text-xs font-semibold text-rose-600">
+              <div id="login-error" role="alert" className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-sm font-medium text-rose-800">
+                <AlertCircle size={18} aria-hidden="true" className="mt-0.5 shrink-0" />
                 {error}
               </div>
             )}
 
-            {/* Submit Button */}
             <button
               type="submit"
-              disabled={loading}
-              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-blue-600 px-5 py-3.5 text-xs font-bold text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-700 cursor-pointer disabled:opacity-60"
+              disabled={loading || done}
+              className={`flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-xl px-5 text-sm font-bold text-white transition-colors disabled:cursor-not-allowed ${
+                done ? "bg-[#00843f]" : "bg-ipm-blue hover:bg-ipm-blue/90 disabled:opacity-70"
+              } ${FOCUS}`}
             >
-              <LogIn size={16} />
-              {loading ? "Memproses Autentifikasi..." : "Masuk ke Portal Admin"}
+              {done ? <><CheckCircle2 size={18} aria-hidden="true" /> Berhasil, mengalihkan…</>
+                : loading ? <><Loader2 size={18} aria-hidden="true" className="animate-spin motion-reduce:animate-none" /> Memeriksa akun…</>
+                : <><LogIn size={18} aria-hidden="true" /> Masuk ke portal admin</>}
             </button>
           </form>
-        </div>
 
-        <p className="mt-5 text-center text-[10px] text-slate-400 font-medium">
-          PR IPM SMK Muhammadiyah 2 Cileungsi
-        </p>
-      </div>
+          <p className="mt-8 text-center text-xs text-slate-500">PR IPM SMK Muhammadiyah 2 Cileungsi</p>
+        </div>
+      </section>
     </main>
   );
 }

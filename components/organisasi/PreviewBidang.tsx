@@ -1,11 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
-import { AnimatePresence, motion } from "framer-motion";
-import { ArrowRight } from "lucide-react";
-
+import { ArrowUpRight, ChevronLeft, ChevronRight } from "lucide-react";
 import { organisasi } from "@/data/organisasi";
 
 type Props = {
@@ -13,120 +11,80 @@ type Props = {
 };
 
 export default function PreviewBidang({ currentSlug }: Props) {
-  const bidangLain = organisasi.bidang.filter(
-    (item) => item.slug !== currentSlug
-  );
+  const trackRef = useRef<HTMLUListElement>(null);
+  const [progress, setProgress] = useState(0);
 
-  const data = [
-    {
-      slug: "bph",
-      nama: organisasi.bph.title,
-      slogan: organisasi.bph.slogan,
-      banner: organisasi.bph.banner,
-      href: "/organisasi/bph",
-    },
-    ...bidangLain.map((item) => ({
-      slug: item.slug,
-      nama: item.nama,
-      slogan: item.slogan,
-      banner: item.banner,
-      href: `/organisasi/${item.slug}`,
-    })),
-  ];
+  const items = [
+    { slug: "bph", nama: organisasi.bph.title, slogan: organisasi.bph.slogan, banner: organisasi.bph.banner, href: "/organisasi/bph" },
+    ...organisasi.bidang.map((b) => ({ slug: b.slug, nama: b.nama, slogan: b.slogan, banner: b.banner, href: `/organisasi/${b.slug}` })),
+  ].filter((it) => it.slug !== currentSlug);
 
-  const [active, setActive] = useState(0);
+  if (items.length === 0) return null;
 
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setActive((prev) => (prev + 1) % data.length);
-    }, 5000);
+  const onScroll = () => {
+    const el = trackRef.current;
+    if (!el) return;
+    const max = el.scrollWidth - el.clientWidth;
+    setProgress(max > 0 ? Math.round((el.scrollLeft / max) * 100) / 100 : 0);
+  };
 
-    return () => clearInterval(timer);
-  }, [data.length]);
+  const step = (dir: 1 | -1) => {
+    const el = trackRef.current;
+    if (!el) return;
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollBy({ left: dir * el.clientWidth * 0.8, behavior: calm ? "auto" : "smooth" });
+  };
 
-  const item = data[active];
+  const arrow = "flex size-11 cursor-pointer items-center justify-center rounded-full border border-white/25 text-white transition-colors hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ipm-yellow";
 
   return (
-    <section className="py-12 sm:py-20 md:py-24 bg-white">
-      <div className="mx-auto max-w-7xl px-4 sm:px-6">
-        <div className="mb-8 sm:mb-12 text-center">
-          <p className="text-xs sm:text-sm font-extrabold uppercase tracking-[4px] sm:tracking-[6px] text-ipm-blue">
-            Bidang Lain
-          </p>
-
-          <h2 className="mt-2 sm:mt-4 text-2xl sm:text-4xl md:text-5xl font-black text-slate-900 tracking-tight">
-            Jelajahi Bidang Lain
-          </h2>
-
-          <div className="mx-auto mt-3 sm:mt-5 h-1 w-16 sm:w-24 rounded-full bg-linear-to-r from-[#005BAC] via-[#00A651] to-[#F4C430]" />
+    <section id="bidang-lain" className="scroll-mt-16 bg-surface-dark py-16 text-white sm:py-24">
+      <div className="mx-auto max-w-7xl px-5 sm:px-8">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <p className="inline-flex items-center gap-2.5 font-mono text-sm font-bold text-ipm-yellow">
+              <span aria-hidden="true" className="size-2.5 rounded-full bg-ipm-yellow ring-4 ring-ipm-yellow/20" />
+              05 / Jelajahi
+            </p>
+            <h2 className="mt-4 text-3xl font-extrabold tracking-tight sm:text-4xl">Bidang lainnya</h2>
+          </div>
+          <div className="flex gap-2">
+            <button type="button" onClick={() => step(-1)} disabled={progress <= 0.01} aria-label="Bidang sebelumnya" className={arrow}><ChevronLeft size={20} /></button>
+            <button type="button" onClick={() => step(1)} disabled={progress >= 0.99} aria-label="Bidang berikutnya" className={arrow}><ChevronRight size={20} /></button>
+          </div>
         </div>
 
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={item.slug}
-            initial={{ opacity: 0, x: 20 }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: -20 }}
-            transition={{ duration: 0.4 }}
-          >
-            <Link href={item.href} className="group block">
-              <div className="relative min-h-80 sm:min-h-90 md:h-80 overflow-hidden rounded-3xl sm:rounded-[36px] bg-slate-900">
+        <ul ref={trackRef} onScroll={onScroll} className="-mx-5 mt-8 flex snap-x snap-mandatory gap-4 overflow-x-auto px-5 pb-4 scrollbar-none sm:mx-0 sm:px-0 [&::-webkit-scrollbar]:hidden">
+          {items.map((it, i) => (
+            <li key={it.slug} className="w-[72%] shrink-0 snap-start sm:w-72 lg:w-80">
+              <Link
+                href={it.href}
+                className="group relative block aspect-4/5 overflow-hidden rounded-2xl bg-slate-800 ring-1 ring-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ipm-yellow"
+              >
                 <Image
-                  src={item.banner}
-                  alt={item.nama}
+                  src={it.banner}
+                  alt=""
                   fill
-                  className="object-cover transition duration-700 group-hover:scale-105 opacity-60"
-                  priority
+                  sizes="(max-width:640px) 72vw, 320px"
+                  className="object-cover opacity-70 transition duration-500 group-hover:scale-105 group-hover:opacity-90 motion-reduce:transition-none"
                 />
-
-                <div className="absolute inset-0 bg-linear-to-t from-slate-950/90 via-slate-950/40 to-transparent" />
-
-                <div className="absolute inset-0 flex flex-col justify-between p-6 sm:p-10 md:flex-row md:items-center">
-                  <div className="max-w-2xl">
-                    <motion.h3
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ delay: 0.1 }}
-                      className="text-2xl sm:text-4xl md:text-5xl font-black text-white leading-tight"
-                    >
-                      {item.nama}
-                    </motion.h3>
-
-                    <motion.p
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      transition={{ delay: 0.2 }}
-                      className="mt-2 sm:mt-3 text-xs sm:text-base italic text-white/80 line-clamp-2"
-                    >
-                      &ldquo;{item.slogan}&rdquo;
-                    </motion.p>
-                  </div>
-
-                  <motion.div
-                    whileHover={{ x: 6 }}
-                    className="mt-6 md:mt-0 self-start md:self-auto flex items-center gap-2 rounded-2xl bg-ipm-blue px-6 py-3 text-xs sm:text-sm font-extrabold text-white shadow-lg transition group-hover:bg-blue-700"
-                  >
-                    <span>Selengkapnya</span>
-                    <ArrowRight className="h-4 w-4" />
-                  </motion.div>
+                <div className="absolute inset-0 bg-linear-to-t from-surface-dark via-surface-dark/35 to-transparent" />
+                <span className="absolute left-4 top-4 font-mono text-sm font-bold text-white/80">{String(i + 1).padStart(2, "0")}</span>
+                <div className="absolute inset-x-0 bottom-0 p-5">
+                  <h3 className="text-xl font-bold leading-tight">{it.nama}</h3>
+                  <p className="mt-2 line-clamp-2 text-sm italic leading-snug text-slate-300">&ldquo;{it.slogan}&rdquo;</p>
+                  <span aria-hidden="true" className="mt-4 flex size-10 items-center justify-center rounded-full bg-white/15 transition-colors group-hover:bg-ipm-yellow group-hover:text-slate-900">
+                    <ArrowUpRight size={18} />
+                  </span>
                 </div>
-              </div>
-            </Link>
-          </motion.div>
-        </AnimatePresence>
-
-        <div className="mt-6 sm:mt-8 flex justify-center gap-2">
-          {data.map((_, index) => (
-            <button
-              key={index}
-              onClick={() => setActive(index)}
-              className={`h-2 rounded-full transition-all duration-300 cursor-pointer ${
-                active === index
-                  ? "w-8 bg-ipm-blue"
-                  : "w-2 bg-slate-300 hover:bg-slate-400"
-              }`}
-            />
+                <span className="sr-only">Buka {it.nama}</span>
+              </Link>
+            </li>
           ))}
+        </ul>
+
+        <div aria-hidden="true" className="mt-2 h-1 overflow-hidden rounded-full bg-white/10">
+          <div className="h-full w-1/3 rounded-full bg-ipm-yellow transition-transform duration-200" style={{ transform: `translateX(${progress * 200}%)` }} />
         </div>
       </div>
     </section>

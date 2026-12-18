@@ -7,6 +7,7 @@ import BackToTop from "@/components/ui/BackToTop";
 import Footer from "@/components/layout/Footer";
 import PageTransition from "@/components/PageTransition";
 import AiChatWidget from "@/components/AiChatWidget";
+import BootLoader from "@/components/layout/BootLoader";
 
 // Sora & Manrope adalah Variable Fonts (array weight dihapus agar kompilasi Turbopack lancar)
 const sora = Sora({ 
@@ -84,6 +85,8 @@ export default function RootLayout({
       className={`${sora.variable} ${manrope.variable} ${spaceMono.variable} overflow-x-hidden`}
     >
       <body className="flex min-h-screen w-full max-w-full flex-col overflow-x-hidden bg-slate-950 text-slate-100 transition-colors duration-300 selection:bg-emerald-500 selection:text-slate-950">
+        <BootLoader />
+
         <Navbar />
 
         <main className="flex-1 w-full overflow-x-hidden">

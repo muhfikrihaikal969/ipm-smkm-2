@@ -1,85 +1,59 @@
 "use client";
 
-import { CheckCircle2 } from "lucide-react";
-import { motion } from "framer-motion";
+import { MotionConfig, motion } from "framer-motion";
 
 type TentangBidangProps = {
   deskripsi: string;
   tugas: string[];
 };
 
-export default function TentangBidang({
-  deskripsi,
-  tugas,
-}: TentangBidangProps) {
+const EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
+
+export default function TentangBidang({ deskripsi, tugas }: TentangBidangProps) {
   return (
-    <section className="relative overflow-hidden bg-white py-12 sm:py-20 md:py-24">
-      <div className="pointer-events-none absolute -left-24 top-10 h-56 w-56 rounded-full bg-ipm-blue/5 blur-3xl" />
-      <div className="pointer-events-none absolute right-0 bottom-0 h-72 w-72 rounded-full bg-ipm-green/5 blur-3xl" />
-
-      <div className="relative mx-auto max-w-7xl px-4 sm:px-6">
-        <motion.div
-          initial={{ opacity: 0, y: 25 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true }}
-          transition={{ duration: 0.5 }}
-          className="text-center"
-        >
-          <p className="text-xs sm:text-sm font-extrabold uppercase tracking-[4px] sm:tracking-[6px] text-ipm-blue">
-            Tentang Bidang
-          </p>
-
-          <h2 className="mt-2 sm:mt-4 text-2xl sm:text-4xl md:text-5xl font-black text-slate-900 tracking-tight">
-            Apa Peran Bidang Ini?
-          </h2>
-
-          <div className="mx-auto mt-3 sm:mt-5 h-1 w-16 sm:w-24 rounded-full bg-linear-to-r from-[#005BAC] via-[#00A651] to-[#F4C430]" />
-        </motion.div>
-
-        <div className="mt-10 sm:mt-16 grid gap-8 lg:grid-cols-2 items-start">
+    <MotionConfig reducedMotion="user">
+      <section id="tentang" className="scroll-mt-16 bg-white py-16 sm:py-24">
+        <div className="mx-auto grid max-w-7xl gap-10 px-5 sm:px-8 lg:grid-cols-12 lg:gap-16">
           <motion.div
-            initial={{ opacity: 0, x: -20 }}
-            whileInView={{ opacity: 1, x: 0 }}
+            initial={{ opacity: 0, y: 24 }}
+            whileInView={{ opacity: 1, y: 0 }}
             viewport={{ once: true }}
-            transition={{ duration: 0.5 }}
-            className="rounded-3xl border border-slate-100 bg-slate-50/50 p-6 sm:p-8"
+            transition={{ duration: 0.5, ease: EASE }}
+            className="lg:sticky lg:top-28 lg:col-span-5 lg:self-start"
           >
-            <h3 className="text-xl sm:text-2xl font-black text-slate-900">
-              Deskripsi Bidang
-            </h3>
-
-            <p className="mt-4 text-xs sm:text-base leading-relaxed text-slate-600 font-medium">
-              {deskripsi}
+            <p className="inline-flex items-center gap-2.5 font-mono text-sm font-bold text-ipm-blue">
+              <span aria-hidden="true" className="size-2.5 rounded-full bg-ipm-blue ring-4 ring-ipm-blue/15" />
+              01 / Tentang bidang
             </p>
+            <h2 className="mt-4 text-balance text-3xl font-extrabold tracking-tight text-ink-primary sm:text-4xl">
+              Apa peran bidang ini?
+            </h2>
+            <p className="mt-5 text-base leading-relaxed text-ink-secondary sm:text-lg">{deskripsi}</p>
           </motion.div>
 
-          <motion.div
-            initial={{ opacity: 0, x: 20 }}
-            whileInView={{ opacity: 1, x: 0 }}
-            viewport={{ once: true }}
-            transition={{ duration: 0.5 }}
-            className="rounded-3xl border border-slate-200/80 bg-white p-6 sm:p-8 shadow-xs"
-          >
-            <h3 className="text-xl sm:text-2xl font-black text-slate-900">
-              Tugas Utama
-            </h3>
-
-            <div className="mt-6 space-y-4">
-              {tugas.map((item, index) => (
-                <div key={index} className="flex items-start gap-3">
-                  <CheckCircle2
-                    size={20}
-                    className="mt-0.5 shrink-0 text-ipm-green"
-                  />
-                  <p className="text-xs sm:text-sm leading-relaxed text-slate-700 font-medium">
-                    {item}
-                  </p>
-                </div>
-              ))}
+          <div className="lg:col-span-7">
+            <div className="flex items-baseline justify-between border-b-2 border-ink-primary pb-3">
+              <h3 className="text-xl font-bold text-ink-primary">Tugas utama</h3>
+              <span className="font-mono text-sm text-slate-500">{tugas.length} tugas</span>
             </div>
-          </motion.div>
+            <ol>
+              {tugas.map((item, i) => (
+                <motion.li
+                  key={i}
+                  initial={{ opacity: 0, x: 24 }}
+                  whileInView={{ opacity: 1, x: 0 }}
+                  viewport={{ once: true, margin: "-40px" }}
+                  transition={{ duration: 0.45, delay: Math.min(i, 5) * 0.05, ease: EASE }}
+                  className="flex gap-4 border-b border-border-subtle py-5 transition-colors hover:bg-surface-muted sm:gap-6 sm:px-3"
+                >
+                  <span className="pt-0.5 font-mono text-sm font-bold text-ipm-blue">{String(i + 1).padStart(2, "0")}</span>
+                  <p className="flex-1 text-base leading-relaxed text-ink-primary">{item}</p>
+                </motion.li>
+              ))}
+            </ol>
+          </div>
         </div>
-      </div>
-    </section>
+      </section>
+    </MotionConfig>
   );
 }
